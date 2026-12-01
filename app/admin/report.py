@@ -3,7 +3,7 @@ balances, the voided-purchases sync, and the time jobs ran remotely."""
 
 import time
 
-from app import google_play
+from app import google_play, stripe_billing
 from app.billing import LEDGER_KINDS, LEDGER_SINCE_KEY
 from app.admin.common import ago, billing_enabled, parse_duration, print_json, table, when
 from app.config import settings
@@ -37,14 +37,18 @@ def billing_report(since: float = 30 * 86400, per: str = "day", remote_price_per
         "minutes": None,
         "negative_balances": None,
         "voided_synced_at": None,
+        "stripe_synced_at": None,
         "jobs": job_time(billing, start, period, remote_price_per_hour),
     }
     if billing_enabled():
         report["minutes"] = minutes(billing, start, period)
         report["negative_balances"] = negative_balances(billing)
-        if settings.billing.provider == "google_play":
+        if settings.billing.google_play:
             synced_until = billing.get_state(google_play.VOIDED_SYNCED_UNTIL)
             report["voided_synced_at"] = int(synced_until) / 1000 if synced_until else None
+        if settings.billing.stripe:
+            synced_until = billing.get_state(stripe_billing.EVENTS_SYNCED_UNTIL)
+            report["stripe_synced_at"] = int(synced_until) if synced_until else None
     return report
 
 
@@ -133,16 +137,20 @@ def run(args) -> None:
         return
     print(f"Since {when(report['since'])}, per {report['per']} (UTC)\n")
     if not report["billing"]:
-        print("Billing is off (BILLING_PROVIDER=none): no minutes are sold or used.\n")
+        print("Billing is off (BILLING_PROVIDERS=[]): no minutes are sold or used.\n")
     else:
         render_minutes(report)
         render_negative(report["negative_balances"])
-        if settings.billing.provider == "google_play":
+        if settings.billing.google_play:
             synced_at = report["voided_synced_at"]
             if synced_at is None:
                 print("Voided purchases: never synced; the API syncs them when it starts and then regularly\n")
             else:
                 print(f"Voided purchases: last synced {ago(synced_at)} ({when(synced_at)})\n")
+        if settings.billing.stripe:
+            synced_at = report["stripe_synced_at"]
+            print("Stripe events: never synced; the API reads them when it starts and then regularly\n"
+                  if synced_at is None else f"Stripe events: read up to {ago(synced_at)} ({when(synced_at)})\n")
     render_jobs(report["jobs"])
 
 

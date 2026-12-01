@@ -14,7 +14,7 @@ from redis.exceptions import RedisError
 
 from app.billing import Billing, SubscriptionOwned, transcription_cost
 from app.config import settings
-from app import clips, controls, google_play, maintenance, video_check, video_info, video_sites
+from app import clips, controls, google_play, maintenance, stripe_billing, video_check, video_info, video_sites
 from app.errors import SourceBusy, SourceError, SourceRefused, SourceTimedOut, SourceUnsupported
 from app.errors import SourceVideoUnavailable
 from app.maintenance import NoticeResponse
@@ -117,13 +117,15 @@ class SubscriptionOffer(BaseModel):
 
 class SubscriptionResponse(BaseModel):
     product_id: str
+    # Where it was bought: google_play or stripe. Only there it can be changed.
+    provider: str = "google_play"
     name: str
     minutes_per_period: int | None
     level: int
     # When the period that runs now ends: renewed then if auto_renewing.
     period_ends_at: int
     auto_renewing: bool
-    # Google Play's state, as ACTIVE, CANCELED (ends at period_ends_at), or
+    # The state, in Google Play's words, as ACTIVE, CANCELED (ends at period_ends_at), or
     # IN_GRACE_PERIOD (a payment failed; it is retried).
     state: str | None = None
     # The plan it turns into at period_ends_at, after a change of plan the
@@ -134,8 +136,39 @@ class SubscriptionResponse(BaseModel):
     max_video_length_minutes: int | None = None
 
 
+class StripeOffer(BaseModel):
+    product_id: str
+    transcription_minutes: int
+    # In the currency's smallest unit, taxes included.
+    price_minor: int
+    currency: str
+
+
+class StripeSubscriptionOffer(BaseModel):
+    product_id: str
+    name: str
+    minutes_per_period: int | None
+    unlimited: bool
+    level: int
+    max_video_length_minutes: int | None = None
+    price_minor: int
+    currency: str
+    interval: str
+    interval_count: int
+
+
+class StripeInfo(BaseModel):
+    offers: list[StripeOffer]
+    subscriptions: list[StripeSubscriptionOffer]
+
+
 class ServerInfoResponse(BaseModel):
+    # For older apps, which know one: google_play when it is on.
     billing_provider: str
+    billing_providers: list[str]
+    # Stripe's offers; only when it is on. offers and subscriptions below
+    # are Google Play's.
+    stripe: StripeInfo | None = None
     offers: list[Offer]
     cleanup_interval_seconds: int
     # How long a finished job's status and MIDI file can be retrieved.
@@ -406,7 +439,7 @@ def max_video_minutes(user_id: str | None) -> float | None:
     """The longest video the user may submit, in minutes; None for no limit:
     the general limit, or a longer one of the plan whose period runs."""
     general = settings.limits.max_video_length_minutes
-    if general is None or not user_id or settings.billing.provider == "none" or not any(
+    if general is None or not user_id or not settings.billing.enabled or not any(
         plan.max_video_length_minutes for plan in settings.billing.subscriptions.values()
     ):
         return general
@@ -434,11 +467,12 @@ def ensure_allowed_length(duration: float, user_id: str | None = None) -> float:
     response_model_exclude_unset=True,
 )
 def server_info() -> ServerInfoResponse:
-    product_ids = set(settings.billing.products)
-    if settings.billing.provider == "google_play":
+    product_ids = set(settings.billing.products) if settings.billing.google_play or not settings.billing.enabled else set()
+    if settings.billing.google_play:
         product_ids &= google_play.synced_products or set()
     info = ServerInfoResponse(
-        billing_provider=settings.billing.provider,
+        billing_provider="google_play" if settings.billing.google_play else (settings.billing.providers or ["none"])[0],
+        billing_providers=list(settings.billing.providers),
         offers=[
             Offer(product_id=product_id, transcription_minutes=minutes)
             for product_id, minutes in settings.billing.products.items()
@@ -456,9 +490,9 @@ def server_info() -> ServerInfoResponse:
     # Always present, null when nothing is planned.
     notice = maintenance.current(redis)
     info.maintenance = notice.as_response() if notice else None
-    if settings.billing.provider != "none":
+    if settings.billing.enabled:
         levels = settings.billing.subscription_levels()
-        offered = google_play.offered_subscriptions()
+        offered = google_play.offered_subscriptions() if settings.billing.google_play else []
         info.subscriptions = sorted(
             (
                 SubscriptionOffer(
@@ -475,6 +509,7 @@ def server_info() -> ServerInfoResponse:
             ),
             key=lambda offer: offer.level,
         )
+        info.stripe = stripe_info(levels) if settings.billing.stripe else None
         info.welcome_minutes = settings.billing.welcome_minutes
         info.free_minutes = settings.billing.free_minutes
         info.free_minutes_period = settings.billing.free_minutes_period
@@ -482,11 +517,31 @@ def server_info() -> ServerInfoResponse:
     return info
 
 
+def stripe_info(levels: dict[str, int]) -> StripeInfo:
+    catalog = stripe_billing.catalog()
+    return StripeInfo(
+        offers=[
+            StripeOffer(product_id=product_id, transcription_minutes=minutes,
+                        price_minor=catalog.packs[product_id].amount, currency=catalog.packs[product_id].currency)
+            for product_id, minutes in settings.billing.products.items() if product_id in catalog.packs
+        ],
+        subscriptions=sorted((
+            StripeSubscriptionOffer(
+                product_id=product_id, name=plan.name, minutes_per_period=plan.minutes, unlimited=plan.unlimited,
+                level=levels[product_id], max_video_length_minutes=plan_video_minutes(product_id),
+                price_minor=catalog.plans[product_id].amount, currency=catalog.plans[product_id].currency,
+                interval=catalog.plans[product_id].interval, interval_count=catalog.plans[product_id].interval_count,
+            )
+            for product_id, plan in settings.billing.subscriptions.items() if product_id in catalog.plans
+        ), key=lambda offer: offer.level),
+    )
+
+
 @router.get("/balance", response_model=BalanceResponse)
 def balance(user: AuthenticatedUser | None = Depends(current_user)) -> BalanceResponse:
     user_id = user.user_id if user else "anonymous"
     email = user.email if user else None
-    if settings.billing.provider != "none":
+    if settings.billing.enabled:
         billing.renew_monthly_minutes(user_id, email)
     return balance_of(user_id)
 
@@ -505,7 +560,7 @@ def balance_of(user_id: str) -> BalanceResponse:
             max_video_length_minutes=plan_video_minutes(subscription["product_id"]),
         ) if subscription else None,
         max_video_length_minutes=(
-            max_video_minutes(user_id) if settings.billing.provider != "none" else settings.limits.max_video_length_minutes
+            max_video_minutes(user_id) if settings.billing.enabled else settings.limits.max_video_length_minutes
         ),
         unlimited=status["unlimited"],
         unlimited_heavy_use=status["unlimited_heavy_use"],
@@ -640,7 +695,7 @@ def verify_google_purchase(
     request: GooglePurchaseRequest,
     user: AuthenticatedUser | None = Depends(current_user),
 ) -> VerifyPurchaseResponse:
-    if settings.billing.provider != "google_play":
+    if not settings.billing.google_play:
         raise HTTPException(status_code=409, detail="Google Play billing is disabled")
     if user is None:
         raise HTTPException(status_code=409, detail="Google Play billing is disabled")
@@ -713,7 +768,7 @@ def verify_google_subscription(
     """Check a subscription with Google Play and record it for the user: a
     new purchase, a renewal, an upgrade, or restoring one on another device.
     Safe to repeat: each paid order gives its minutes once."""
-    if settings.billing.provider != "google_play" or user is None:
+    if not settings.billing.google_play or user is None:
         raise HTTPException(status_code=409, detail="Google Play billing is disabled")
     if request.product_id not in settings.billing.subscriptions:
         logger.warning(

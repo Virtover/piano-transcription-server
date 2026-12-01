@@ -8,6 +8,7 @@ The basic stack runs with Docker alone. The other parts are optional and each ne
 | Server password | A private server reachable from the internet | [Password protection](#-password-protection) | 5 min |
 | Cloudflare Tunnel | An HTTPS address without opening ports | [HTTPS through a Cloudflare Tunnel](cloudflare-tunnel.md) | about 20 min, with a domain on Cloudflare |
 | Google sign-in | Accounts; required for billing | [Google sign-in](google-sign-in.md) | about 30 min |
+| Stripe billing | Paid minutes and plans outside Google Play | [Stripe billing](stripe-billing.md) | about 1 hour, plus Stripe's review |
 | Google Play billing | Paid minutes, free minutes | [Google Play billing](google-play-billing.md) | about 1 hour, plus up to a day for Google permissions |
 | RunPod outsourcing | Extra GPUs when this machine is busy | [Outsourcing to RunPod](runpod.md) | about 1 hour |
 | Error reports | Server errors sent to a website that collects them | [Error reports](configuration.md#error-reports) | 5 min, with a website that accepts them |

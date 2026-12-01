@@ -187,13 +187,13 @@ def finish(args, result: dict, text: str, undo: list[str] | None = None) -> None
 
 
 def billing_enabled() -> bool:
-    return settings.billing.provider != "none"
+    return settings.billing.enabled
 
 
 def find_user(who: str) -> dict:
     """A billed user by email address or user ID."""
     if not billing_enabled():
-        raise AdminError("Billing is off (BILLING_PROVIDER=none), so there are no user accounts")
+        raise AdminError("Billing is off (BILLING_PROVIDERS=[]), so there are no user accounts")
     rows = tasks.billing.read(
         "SELECT * FROM users WHERE user_id = ? OR email = ?",
         (who.strip(), who.strip().lower()),

@@ -28,7 +28,8 @@ A basic server needs no setting: `python scripts/server.py start` runs it with e
 | Password protection | the secret file `server_password` | | `server_password` | [Password protection](setup.md#-password-protection) |
 | HTTPS through a Cloudflare Tunnel | `cloudflare` in `COMPOSE_PROFILES` | | `cloudflare/tunnel_token` | [Cloudflare Tunnel](cloudflare-tunnel.md) |
 | Admin web page | `ADMIN_WEB_MODE=read-only` or `read-write`, and `admin` in `COMPOSE_PROFILES` | the tunnel | created by `scripts/server.py` | [Admin web page](administration.md#-admin-web-page) |
-| Billing with Google Play and Google sign-in | `BILLING_PROVIDER=google_play` | | `google_play_service_account.json` | [Google Play billing](google-play-billing.md) |
+| Billing with Google Play and Google sign-in | `google_play` in `BILLING_PROVIDERS` | | `google_play_service_account.json` | [Google Play billing](google-play-billing.md) |
+| Billing with Stripe | `stripe` in `BILLING_PROVIDERS` | | `stripe/stripe_api_key`, `stripe/stripe_webhook_secret` | [Stripe billing](stripe-billing.md) |
 | Backups by the database's provider | `DATABASE_BACKUPS=provider` | a managed PostgreSQL | | [Managed Redis and PostgreSQL](architecture.md#managed-redis-and-postgresql) |
 | Off-site backups | `OFFSITE_BACKUP_BUCKET` | the server's own backups: not with `DATABASE_BACKUPS=provider` | `offsite_backup_access_key`, `offsite_backup_secret_key` | [Off-site copies](#off-site-copies) |
 | Object storage | `STORAGE_BUCKET` | | `storage_access_key`, `storage_secret_key` | [Object storage](#object-storage) |
@@ -58,8 +59,9 @@ docker compose run --rm api python -m app.config check --online
 | --- | --- | --- |
 | Storage | `OUTSOURCE_PROVIDER=runpod` or `JOB_STORAGE=s3` | Uploads a small object, downloads it through a presigned URL like the RunPod handler, and deletes it. |
 | RunPod | `OUTSOURCE_PROVIDER=runpod` | The endpoint's health, and its settings against the requirements below: image, `STORAGE_ENDPOINT`, allowed CUDA versions, execution timeout, workers, scaling, and idle timeout. |
-| Google sign-in | `BILLING_PROVIDER=google_play` | The format of `GOOGLE_OAUTH_CLIENT_IDS`. Google can only confirm a client ID with a signed-in user's token. |
-| Google Play | `BILLING_PROVIDER=google_play` | Lists the products with the service account and compares them with `BILLING_PRODUCTS`. |
+| Google sign-in | `google_play` in `BILLING_PROVIDERS` | The format of `GOOGLE_OAUTH_CLIENT_IDS`. Google can only confirm a client ID with a signed-in user's token. |
+| Google Play | `google_play` in `BILLING_PROVIDERS` | Lists the products with the service account and compares them with `BILLING_PRODUCTS`. |
+| Stripe | `stripe` in `BILLING_PROVIDERS` | The API key's read access, and the prices against `BILLING_PRODUCTS` and `BILLING_SUBSCRIPTIONS`. |
 | Error reports | `ERROR_REPORT_URL` is set | Sends a test report, which the website shows as an info entry. |
 
 Each result is `OK`, `WARN`, `FAIL`, or `SKIP`, and every warning or failure names the likely fix. The command exits with code `1` if any check fails. It never prints secrets or presigned URLs.
@@ -135,11 +137,11 @@ Prints what a setting or secret is without reading the code and this page: the f
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `BILLING_PROVIDER` | `none` | `none` or `google_play`. |
-| `BILLING_PRODUCTS` | `{}` | JSON mapping of Google Play product IDs to transcription minutes. |
+| `BILLING_PROVIDERS` | `[]` | JSON list of where minutes are sold: `["google_play"]`, `["stripe"]`, or both. Empty: billing is off. Balances are shared, and each app build sells through one of them. `BILLING_PROVIDER`, with one provider or `none`, remains accepted as a deprecated alias. |
+| `BILLING_PRODUCTS` | `{}` | JSON mapping of product IDs to transcription minutes. The ID is the product's in Google Play and the lookup key of its price at Stripe. |
 | `FREE_MINUTES` | unset | Each user's free minutes: their own balance, renewed to this amount every `FREE_MINUTES_INTERVAL` and spent before paid minutes. Unused ones expire. Omit to disable. The API calls this balance `monthly_minutes`, whatever the interval. |
 | `FREE_MINUTES_INTERVAL` | `30d` | How often the free minutes are renewed, on a fixed schedule from each user's sign-up: any duration, such as `7d` or `12h`, not necessarily a month. The API gives it as `free_minutes_period`. `FREE_MINUTES_PERIOD` remains accepted as a deprecated alias. |
-| `BILLING_SUBSCRIPTIONS` | `{}` | JSON mapping of Google Play subscription product IDs to plans: `{"sub_pro": {"name": "Pro", "minutes": 100, "base_plan": "pro-monthly"}}`. Each paid period of a plan gives its `minutes`, or `"unlimited"`, as the user's monthly minutes, in place of `FREE_MINUTES`; unused ones expire when the period ends. A plan's period is its billing period in Play Console, from one payment to the next renewal: `FREE_MINUTES_INTERVAL` does not apply to it, and it need not be a month (a weekly or yearly base plan gives its minutes each week or year). Levels follow the minutes, unlimited highest; two plans may share neither a name nor minutes. `base_plan` is the base plan the apps buy, the subscription's first without it. An optional `max_video_length_minutes` lets the plan's subscribers send longer videos than `MAX_VIDEO_LENGTH_MINUTES`; a value not above it is ignored, and `check` and the API's start warn about it. See [Subscriptions](google-play-billing.md#subscriptions). |
+| `BILLING_SUBSCRIPTIONS` | `{}` | JSON mapping of subscription product IDs, in Google Play and as lookup keys at Stripe, to plans: `{"sub_pro": {"name": "Pro", "minutes": 100, "base_plan": "pro-monthly"}}`. Each paid period of a plan gives its `minutes`, or `"unlimited"`, as the user's monthly minutes, in place of `FREE_MINUTES`; unused ones expire when the period ends. A plan's period is its billing period in Play Console, from one payment to the next renewal: `FREE_MINUTES_INTERVAL` does not apply to it, and it need not be a month (a weekly or yearly base plan gives its minutes each week or year). Levels follow the minutes, unlimited highest; two plans may share neither a name nor minutes. `base_plan` is the base plan the apps buy, the subscription's first without it. An optional `max_video_length_minutes` lets the plan's subscribers send longer videos than `MAX_VIDEO_LENGTH_MINUTES`; a value not above it is ignored, and `check` and the API's start warn about it. See [Subscriptions](google-play-billing.md#subscriptions). |
 | `WELCOME_MINUTES` | `0` | Minutes given once to each new account, as paid minutes that never expire. An account deleted and made again is not given them again. `0` turns them off. |
 | `BILLING_UNLIMITED_HEAVY_USE_MINUTES` | `600` | An unlimited subscription is never refused for its use. Once an account has started this many minutes of jobs in the last 24 hours, its jobs run `BILLING_UNLIMITED_HEAVY_USE_JOBS` at a time and never on RunPod, so that one account cannot take every worker or run up the provider's bill. |
 | `BILLING_UNLIMITED_HEAVY_USE_JOBS` | `1` | How many jobs an unlimited account in heavy use may have in progress at once, in place of `MAX_ACTIVE_JOBS_PER_USER`. A submission past it gets the usual `429` and can be sent again when one finishes. |
@@ -155,8 +157,12 @@ Prints what a setting or secret is without reading the code and this page: the f
 | `GOOGLE_OAUTH_CLIENT_IDS` | `[]` | Public OAuth client IDs whose Google ID tokens are accepted. Required for billing. |
 | `GOOGLE_PLAY_PACKAGE_NAME` | unset | Android package name used for Google Play verification. Required for billing. |
 | `GOOGLE_PLAY_VOIDED_PURCHASES_INTERVAL` | `1h` | How often refunded and charged-back purchases are read from Google Play, and their minutes taken back. See [Refunds](google-play-billing.md#-refunds-and-chargebacks). |
+| `STRIPE_RETURN_URL` | unset | This server's page Stripe sends the browser back to: `https://<server>/api/billing/stripe/return`. Required for Stripe. |
+| `STRIPE_MANAGED_PAYMENTS` | `true` | Sell with Stripe as merchant of record, which handles VAT, disputes, and payment support. See [Stripe billing](stripe-billing.md#-setting-it-up). |
+| `STRIPE_SYNC_INTERVAL` | `5m` | How often purchases and changes whose webhook did not come are read from Stripe. |
+| `STRIPE_PAYMENT_GRACE` | `3d` | How long a plan stays after its paid period while Stripe retries a failed renewal payment. |
 
-`BILLING_PROVIDER=google_play` also requires the secret `google_play_service_account.json`. The API refuses to start if the package name, the OAuth client IDs, or the secret is missing. See the [Google Play billing guide](google-play-billing.md). The optional complete URL secret file is named `database_url` (not an environment variable).
+`google_play` in `BILLING_PROVIDERS` also requires the secret `google_play_service_account.json`. The API refuses to start if the package name, the OAuth client IDs, or the secret is missing. See the [Google Play billing guide](google-play-billing.md). `stripe` requires `STRIPE_RETURN_URL`, the client IDs, and the secrets `stripe/stripe_api_key` and `stripe/stripe_webhook_secret`; see [Stripe billing](stripe-billing.md). The optional complete URL secret file is named `database_url` (not an environment variable).
 
 Production billing is PostgreSQL. The Compose `postgres` service is
 reachable only on the internal Compose network, and keeps its live database
@@ -356,6 +362,8 @@ Put each secret in `./secrets` as a file named after the setting. Compose mounts
 | File | Used for |
 | --- | --- |
 | `google_play_service_account.json` | Google Play service-account JSON key, used to verify purchases and read the product catalog. |
+| `stripe_api_key` | In the folder `stripe`: Stripe's restricted API key. See [Stripe billing](stripe-billing.md). |
+| `stripe_webhook_secret` | In the folder `stripe`: the signing secret of Stripe's webhook. |
 | `runpod_api_key` | RunPod API key, restricted to the transcription endpoint. It runs, follows, and cancels jobs. |
 | `runpod_read_api_key` | Optional. A RunPod key with read-only access to the account. Restricted keys cannot read endpoint settings, so `OUTSOURCE_MAX_CONCURRENCY=auto` and the endpoint settings check of `check --online` use this one. Without it, `auto` allows 4 remote jobs. |
 | `storage_access_key` | Access key ID of the storage token. |
@@ -421,7 +429,7 @@ An existing `.env` keeps working without changes; you only see deprecation warni
 2. Rename the service-account key in `secrets` to `google_play_service_account.json` and remove `GOOGLE_PLAY_SERVICE_ACCOUNT_FILE`.
 3. Rename `WORKER_MODEL_MEMORY_GIB` and `WORKER_CPU_MODEL_MEMORY_GIB` to `WORKER_GPU_RESERVE_GIB` and `WORKER_CPU_RESERVE_GIB`, keeping the values; `WORKER_GPU_RESERVE_GIB` also takes `auto`.
 4. Rename `OUTSOURCE_STORAGE_ENDPOINT`, `OUTSOURCE_STORAGE_BUCKET`, and `OUTSOURCE_STORAGE_REGION` to `STORAGE_ENDPOINT`, `STORAGE_BUCKET`, and `STORAGE_REGION`, and the secret files `outsource_storage_access_key` and `outsource_storage_secret_key` to `storage_access_key` and `storage_secret_key`. On the RunPod endpoint, `OUTSOURCE_STORAGE_ENDPOINT` keeps working; replace it with `STORAGE_ENDPOINT` whenever you like, but never set both.
-5. Rename the `BILLING_` settings of the database and its backups to `DATABASE_`, as the table above lists, `BILLING_JOB_DIAGNOSTICS_RETENTION` to `JOB_DIAGNOSTICS_RETENTION`, and the secret file `billing_database_url` to `database_url`. `BILLING_PROVIDER` and `BILLING_PRODUCTS` keep their names: they are about billing.
+5. Rename the `BILLING_` settings of the database and its backups to `DATABASE_`, as the table above lists, `BILLING_JOB_DIAGNOSTICS_RETENTION` to `JOB_DIAGNOSTICS_RETENTION`, and the secret file `billing_database_url` to `database_url`. `BILLING_PRODUCTS` keeps its name: it is about billing. `BILLING_PROVIDER` is now `BILLING_PROVIDERS`, a list.
 6. Remove `REDIS_URL`, `DATA_DIR`, `DATABASE_URL`, and `DATABASE_PATH` from `.env` and `server.env`. Compose sets them now; values left there are overridden by Compose.
 7. Remove any inline comments after values.
 8. Run `docker compose run --rm api python -m app.config check`, then `docker compose up -d --build`.
@@ -567,7 +575,7 @@ See [Administration](administration.md#-users).
 
 ## 💾 Billing database backups
 
-Every server has the billing database, with or without `BILLING_PROVIDER`: it always keeps each job's full error for administrators ([job diagnostics](architecture.md#-job-diagnostics)) and the admin audit log, and with billing also balances, purchases, and reservations. So it is backed up either way.
+Every server has the billing database, with or without `BILLING_PROVIDERS`: it always keeps each job's full error for administrators ([job diagnostics](architecture.md#-job-diagnostics)) and the admin audit log, and with billing also balances, purchases, and reservations. So it is backed up either way.
 
 The API creates a PostgreSQL custom-format dump in `/billing/backups` every `DATABASE_BACKUP_INTERVAL` (default `15m`), starting when the API starts. On the host these files are in `./billing-data/backups`. Each dump is written under a temporary name, checked with `pg_restore --list`, and only then atomically renamed, so every `billing-<unix-time>.dump` file is complete. A backup that fails the check is deleted and the error logged.
 

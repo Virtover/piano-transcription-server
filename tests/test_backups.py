@@ -20,7 +20,7 @@ def backup_files(settings):
 
 def test_backup_is_a_readable_copy_of_the_database(api_context):
     _, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 5}
     billing.credit_purchase("user-1", "starter", "token", "order-1", "user@example.com")
 

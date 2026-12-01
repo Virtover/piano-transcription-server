@@ -175,7 +175,7 @@ def test_too_long_file_is_rejected(api_context, upload):
 
 def test_upload_requires_authentication_when_billing(api_context, upload):
     _, settings, _ = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
 
     assert upload["post"]().status_code == 401
     assert upload["post"](headers={"Authorization": "Bearer invalid"}).status_code == 401
@@ -184,7 +184,7 @@ def test_upload_requires_authentication_when_billing(api_context, upload):
 
 def test_upload_reserves_minutes(api_context, upload):
     client, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 10}
     billing.credit_purchase("user", "starter", "token", "order")
     upload["duration"] = 300
@@ -206,7 +206,7 @@ def test_upload_reserves_minutes(api_context, upload):
 
 def test_upload_with_insufficient_minutes_is_removed(api_context, upload):
     _, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.free_minutes = 1
     settings.billing.free_minutes_period = "1d"
 
@@ -220,7 +220,7 @@ def test_upload_with_insufficient_minutes_is_removed(api_context, upload):
 
 def test_upload_without_minutes_is_refused_before_reading(api_context, upload):
     _, settings, _ = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
 
     response = upload["post"](headers={"Authorization": "Bearer user"})
 
@@ -242,7 +242,7 @@ def test_upload_length_is_measured_up_to_the_limit(api_context, upload):
 
 def test_upload_with_unavailable_worker_is_removed(api_context, upload, monkeypatch):
     _, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 10}
     billing.credit_purchase("user", "starter", "token", "order")
 

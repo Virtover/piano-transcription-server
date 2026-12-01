@@ -49,10 +49,15 @@ class Feature:
     turn_on: dict[str, str] = field(default_factory=dict)
     turn_off: dict[str, str] = field(default_factory=dict)
     profiles: tuple[str, ...] = ()
+    # An entry of a list setting that turns it on, beside other features':
+    # (setting, entry, the entries now). turn_on and turn_off follow from it.
+    list_entry: tuple[str, str, Callable[[Settings], list[str]]] | None = None
     # Its settings, as variable names, in the order a setup asks for them,
     # and those it cannot work without.
     settings: tuple[str, ...] = ()
     required: tuple[str, ...] = ()
+    # Settings it uses too, which another feature's setup asks for.
+    shares: tuple[str, ...] = ()
     secrets: tuple[Secret, ...] = ()
     # Features that must be on, and those that cannot be on, with why.
     needs: tuple[str, ...] = ()
@@ -88,6 +93,14 @@ class Feature:
             return self.switch_text(config)
         return self.when(config) if callable(self.when) else self.when
 
+    def turned(self, config: Settings, on: bool) -> dict[str, str]:
+        """The values that turn it on, or off, with the settings as they are."""
+        if self.list_entry is None:
+            return dict(self.turn_on if on else self.turn_off)
+        name, entry, now = self.list_entry
+        others = [item for item in now(config) if item != entry]
+        return {name: json.dumps([*others, entry] if on else others)}
+
     def how_text(self) -> str:
         return self.how or f"set {self.switch}"
 
@@ -118,12 +131,29 @@ def _billing_problems(config: Settings, role: str) -> list[str]:
             if config.google_play.service_account_file
             else f"the secret file {config.secrets_dir}/google_play_service_account.json is missing"
         )
-        return [f"BILLING_PROVIDER=google_play needs a Google Play service account: {source}"]
+        return [f"google_play in BILLING_PROVIDERS needs a Google Play service account: {source}"]
     try:
         json.loads(account)
     except ValueError:
         return ["The Google Play service-account secret is not valid JSON"]
     return []
+
+
+def _stripe_problems(config: Settings, role: str) -> list[str]:
+    problems = []
+    if not config.auth.client_ids:
+        problems.append("GOOGLE_OAUTH_CLIENT_IDS is required when stripe is in BILLING_PROVIDERS")
+    for name, prefixes, what in (
+        ("stripe_api_key", ("rk_test_", "rk_live_", "sk_test_", "sk_live_"), "an API key of Stripe"),
+        ("stripe_webhook_secret", ("whsec_",), "a webhook signing secret of Stripe"),
+    ):
+        value = getattr(config.secrets, name)
+        path = f"{config.secrets_dir}/{app_config.STRIPE_SECRETS}/{name}"
+        if value is None or not value.get_secret_value().strip():
+            problems.append(f"stripe in BILLING_PROVIDERS needs the secret file {path}")
+        elif not value.get_secret_value().strip().startswith(prefixes):
+            problems.append(f"The secret file {path} is not {what}")
+    return problems
 
 
 def _provider_backups_problems(config: Settings, role: str) -> list[str]:
@@ -229,11 +259,11 @@ FEATURES: tuple[Feature, ...] = (
         online=True,
         title="Billing with Google Play and Google sign-in",
         summary="Users sign in with Google and buy transcription minutes in the Android app.",
-        switch="BILLING_PROVIDER=google_play",
-        enabled=lambda config: config.billing.provider == "google_play",
+        switch="google_play in BILLING_PROVIDERS",
+        enabled=lambda config: config.billing.google_play,
         docs="docs/google-play-billing.md",
-        turn_on={"BILLING_PROVIDER": "google_play"},
-        turn_off={"BILLING_PROVIDER": "none"},
+        how="add google_play to BILLING_PROVIDERS",
+        list_entry=("BILLING_PROVIDERS", "google_play", lambda config: list(config.billing.providers)),
         settings=("GOOGLE_PLAY_PACKAGE_NAME", "GOOGLE_OAUTH_CLIENT_IDS", "BILLING_PRODUCTS", "FREE_MINUTES",
                   "FREE_MINUTES_INTERVAL", "BILLING_SUBSCRIPTIONS", "WELCOME_MINUTES",
                   "BILLING_UNLIMITED_HEAVY_USE_MINUTES",
@@ -243,6 +273,28 @@ FEATURES: tuple[Feature, ...] = (
                         checked=False),),
         requirement_sections=("Google sign-in", "Google Play"),
         problems=_billing_problems,
+    ),
+    Feature(
+        key="stripe",
+        online=True,
+        title="Billing with Stripe",
+        summary="Users sign in with Google and buy minutes and plans on Stripe's pages, in app builds outside Google Play.",
+        switch="stripe in BILLING_PROVIDERS",
+        enabled=lambda config: config.billing.stripe,
+        docs="docs/stripe-billing.md",
+        how="add stripe to BILLING_PROVIDERS",
+        list_entry=("BILLING_PROVIDERS", "stripe", lambda config: list(config.billing.providers)),
+        settings=("STRIPE_RETURN_URL", "STRIPE_MANAGED_PAYMENTS", "STRIPE_SYNC_INTERVAL", "STRIPE_PAYMENT_GRACE"),
+        required=("STRIPE_RETURN_URL",),
+        shares=("GOOGLE_OAUTH_CLIENT_IDS", "BILLING_PRODUCTS", "BILLING_SUBSCRIPTIONS", "FREE_MINUTES",
+                "FREE_MINUTES_INTERVAL", "WELCOME_MINUTES", "BILLING_UNLIMITED_HEAVY_USE_MINUTES",
+                "BILLING_UNLIMITED_HEAVY_USE_JOBS"),
+        secrets=(
+            Secret("stripe/stripe_api_key", "The restricted API key (rk_test_ or rk_live_)", checked=False),
+            Secret("stripe/stripe_webhook_secret", "The webhook's signing secret (whsec_)", checked=False),
+        ),
+        requirement_sections=("Google sign-in", "Stripe"),
+        problems=_stripe_problems,
     ),
     Feature(
         key="provider_backups",
@@ -468,7 +520,10 @@ def unused_settings_warnings(config: Settings, environment: dict[str, str]) -> l
                 warnings.append(f"{feature.title} is set up, but nothing uses it: {users} would")
             continue
         switches = set(feature.turn_on)
-        unused = [name for name in feature.settings if name in environment and name not in switches]
+        # One that another feature which is on uses has an effect.
+        used = {name for other in FEATURES if other.enabled(config) for name in (*other.settings, *other.shares)}
+        unused = [name for name in feature.settings
+                  if name in environment and name not in switches and name not in used]
         if unused:
             warnings.append(
                 f"{', '.join(unused)} {'has' if len(unused) == 1 else 'have'} no effect while "
@@ -499,12 +554,12 @@ def _setting(config: Settings, name: str, required: bool) -> dict:
     }
 
 
-def turn_off_actions(feature: Feature) -> dict:
+def turn_off_actions(feature: Feature, config: Settings) -> dict:
     """What turns a feature off: values to set, settings to remove, a secret
     file to delete, and profiles to take from COMPOSE_PROFILES."""
     switch_setting = feature.switch if isinstance(feature.switch, str) else None
     return {
-        "set": dict(feature.turn_off),
+        "set": feature.turned(config, on=False),
         "unset": [switch_setting] if switch_setting in app_config.known_variables() and not feature.turn_off else [],
         "delete_secret": feature.switch_secret,
         "remove_profiles": list(feature.profiles),
@@ -522,13 +577,13 @@ def describe_features(config: Settings) -> list[dict]:
             "enabled": feature.enabled(config),
             "switch": feature.switch_text(config),
             "how": feature.how_text(),
-            "turn_on": feature.turn_on,
-            "turn_off": feature.turn_off,
+            "turn_on": feature.turned(config, on=True),
+            "turn_off": feature.turned(config, on=False),
             "profiles": list(feature.profiles),
             "needs": list(feature.needs),
             "needed_by": [other.key for other in FEATURES if feature.key in other.needs and other.enabled(config)],
             "excludes": [key for key, _ in feature.excludes],
-            "off": turn_off_actions(feature),
+            "off": turn_off_actions(feature, config),
             # A setup must also get the setting that turns the feature on.
             "settings": [
                 _setting(config, name, name in feature.required or name == feature.switch)

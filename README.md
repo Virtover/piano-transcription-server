@@ -43,6 +43,7 @@ Optional features, such as HTTPS, Google Play billing, or outsourcing to RunPod,
 
 * [API guide](docs/api.md) - submit, monitor, cancel, and download piano and ensemble transcriptions, plus billing and account deletion endpoints.
 * [Google sign-in](docs/google-sign-in.md) - step by step: Google Cloud project, consent screen, and OAuth clients with SHA-1 fingerprints.
+* [Stripe billing](docs/stripe-billing.md) - selling minutes and plans outside Google Play.
 * [Google Play billing](docs/google-play-billing.md) - step by step: the Play service account, products, and test purchases.
 
 ### ⚙️ Operating and contributing

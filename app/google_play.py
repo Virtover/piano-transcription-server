@@ -66,7 +66,7 @@ def sync_products() -> bool:
     be read; the products read before, if any, stay offered."""
     global synced_products
 
-    if settings.billing.provider != "google_play":
+    if not settings.billing.google_play:
         return True
     if not is_configured():
         global synced_subscriptions
@@ -200,7 +200,7 @@ def offered_subscriptions() -> list[str]:
     """The configured subscriptions the apps may buy: with Google Play, only
     those whose base plan is active there."""
     configured = settings.billing.subscriptions
-    if settings.billing.provider != "google_play":
+    if not settings.billing.google_play:
         return list(configured)
     synced = synced_subscriptions or {}
     offered = []

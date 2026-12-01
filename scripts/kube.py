@@ -109,7 +109,7 @@ LOCAL_SETTINGS = {
     "STORAGE_BUCKET": "piano-local",
     "STORAGE_REGION": "us-east-1",
     "OUTSOURCE_PROVIDER": "none",
-    "BILLING_PROVIDER": "none",
+    "BILLING_PROVIDERS": "[]",
 }
 LOCAL_UNSET = ("ERROR_REPORT_URL", "OFFSITE_BACKUP_BUCKET")
 
@@ -166,6 +166,11 @@ CLUSTER_SECRET_FILES: dict[str, list[SecretFile]] = {
     "piano-redis": [
         SecretFile("app", CLUSTER_SECRETS / "redis_app_password", needed=True,
                    description="the password of the managed Redis's user app"),
+    ],
+    # Only the API's, as ./secrets/stripe is with Compose; read if there is one.
+    "piano-stripe": [
+        SecretFile("stripe_api_key", Path("stripe") / "stripe_api_key"),
+        SecretFile("stripe_webhook_secret", Path("stripe") / "stripe_webhook_secret"),
     ],
     "piano-cloudflare": [
         SecretFile("tunnel_token", Path("cloudflare") / "tunnel_token", needed=True,

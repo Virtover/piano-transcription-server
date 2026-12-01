@@ -164,7 +164,7 @@ def test_known_keys_keep_working_while_access_cannot_be_reached():
 @pytest.fixture
 def page(api_context, default_settings):
     _, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 30}
     billing.credit_purchase("user", "starter", "secret-token", "GPA.1", "user@example.com")
     admin = settings.admin_web
@@ -1013,7 +1013,7 @@ def test_the_page_shows_the_mode_as_text():
 
 def test_the_billing_page_answers_without_billing(page):
     client, settings, _ = page
-    settings.billing.provider = "none"
+    settings.billing.providers = []
 
     response = client.get("/api/billing", headers=signed_in())
 

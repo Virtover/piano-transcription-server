@@ -98,7 +98,7 @@ def test_stored_clip(fields, expected):
 @pytest.fixture
 def billed(api_context):
     client, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 30}
     settings.billing.free_minutes = 0
     billing.credit_purchase("user", "starter", "secret-token", "GPA.1", "user@example.com")

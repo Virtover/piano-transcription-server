@@ -135,7 +135,7 @@ def test_authentication_requires_configured_client_ids(google, api_context):
 def test_current_user_normalizes_email(google, api_context):
     client, settings, _ = api_context
     responses, _ = google
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.free_minutes = 1
     responses[auth.TOKENINFO_URL] = FakeResponse(200, token_info(email=" User@Example.COM "))
 
@@ -150,7 +150,7 @@ def test_current_user_normalizes_email(google, api_context):
 def test_token_without_email_is_rejected(google, api_context):
     client, settings, _ = api_context
     responses, _ = google
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     responses[auth.TOKENINFO_URL] = FakeResponse(200, token_info(email=None))
     responses[auth.USERINFO_URL] = FakeResponse(200, {})
 
@@ -227,7 +227,7 @@ def test_wrong_password_is_rejected(password_protected, headers):
 
 def test_password_header_works_next_to_google_sign_in(password_protected, api_context):
     _, settings, _ = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     headers = {auth.SERVER_PASSWORD_HEADER: PASSWORD, "Authorization": "Bearer user-1"}
 
     response = password_protected.get("/api/billing/balance", headers=headers)

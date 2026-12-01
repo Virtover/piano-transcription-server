@@ -13,7 +13,7 @@ TABLES = (
     "job_diagnostics", "billing_state", "minute_ledger", "admin_actions",
 )
 # Copied when the source has them: databases older than these tables do not.
-OPTIONAL_TABLES = ("announcements",)
+OPTIONAL_TABLES = ("announcements", "stripe_customers", "stripe_events", "stripe_products")
 
 
 def migrate(source: str, target: str) -> None:

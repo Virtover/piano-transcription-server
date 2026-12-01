@@ -168,7 +168,7 @@ def test_submissions_without_sign_in_count_by_address(links, api_context, monkey
 
 def test_signed_in_cost_checks_count_for_the_user(links, api_context):
     client, settings, _ = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     for number in range(3):
         response = client.get(
             "/api/billing/cost", params={"source_url": bad(number)}, headers={"Authorization": "Bearer user"}

@@ -1,6 +1,6 @@
 # Agent guide
 
-Piano Transcription Server: a FastAPI API, Dramatiq workers, and Redis, run with Docker Compose. It transcribes piano audio from a video URL or an upload to MIDI with Transkun, on a local GPU or, when that is busy, on RunPod Serverless. Billing (Google Play) and sign-in (Google OAuth) are optional. Human documentation is in `docs/`; start from `README.md`.
+Piano Transcription Server: a FastAPI API, Dramatiq workers, and Redis, run with Docker Compose. It transcribes piano audio from a video URL or an upload to MIDI with Transkun, on a local GPU or, when that is busy, on RunPod Serverless. Billing (Google Play, Stripe) and sign-in (Google OAuth) are optional. Human documentation is in `docs/`; start from `README.md`.
 
 ## Commands
 
@@ -55,6 +55,7 @@ python scripts/kube.py restart 5m                               # server.py's an
 | `app/transcription/budget.py` | The per-device memory budget that piano and ensemble steps share |
 | `app/announcements.py` | Announcements for the apps: checks, who sees which, and the API's cache; written by `app/admin/announce.py` and the admin web page, read by `app/api/routes/announcements.py` |
 | `app/billing.py` | Billing database (PostgreSQL; SQLite only for legacy installs), also job diagnostics |
+| `app/stripe_billing.py`, `app/api/routes/stripe.py` | Stripe: checkouts, the portal, webhooks, and the sync that makes up for missed ones; gives only what it read from Stripe as paid |
 | `app/backups.py` | `python -m app.backups`: billing backups, which are kept, and the encrypted off-site copies |
 | `app/error_report.py` | Optional error reports of the API and workers to `ERROR_REPORT_URL`, with secrets redacted |
 | `redis/` | The Redis users and their rules (`users.acl`), and the script that gives them to Redis at start |
@@ -115,6 +116,8 @@ People can run `python scripts/setup.py`. For guided setup by an agent, use the 
 - The services run as user ID 10001. The `prepare` Compose service (`app/prepare.py`) gives them `/data` and `billing-data` before every start; it must never touch the PostgreSQL cluster.
 - Starting without `secrets/postgres_password` or a file in `secrets/redis` makes Docker create an empty folder in its place. `scripts/server.py start` and `restart` replace it with a generated password.
 - The workers cover `secrets/cloudflare` (the tunnel token) with an empty folder, which needs the folder to exist: without it they fail with `make mountpoint "/run/secrets/cloudflare": read-only file system`. `scripts/server.py start` creates it.
+- Stripe's keys are in `secrets/stripe`, which the workers cover in the same way (`scripts/server.py start` creates the folder), and on Kubernetes in `piano-stripe`, mounted only in the API.
+- Never take a Stripe subscription's period from the subscription: Stripe moves it on before the renewal is paid. Use the latest paid invoice (`stripe_billing.paid_period`).
 - A stopped container keeps the ID of its network; once the network is created again (`docker network prune`, a Docker Desktop reset), it fails with `failed to set up container networking: network ... not found`. `scripts/server.py start` and `restart` remove such containers first, so `up` creates them anew.
 - Every service drops all Linux capabilities and runs with `no-new-privileges`; `prepare` keeps only `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, and `FSETID` (without `FSETID` the setgid bit on `billing-data` folders is silently lost). A new service gets the same, through `<<: *unprivileged`.
 - Redis replays its append-only file as its locked `default` user: `redis/start.sh` loads it with the port closed, then the users. Never start Redis with `--aclfile` directly, or transactions vanish at its next restart. A change to Redis's users or start: run `tests/test_node_redis_rules.py` with `PIANO_DOCKER_TESTS=1`.

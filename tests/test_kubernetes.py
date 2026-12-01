@@ -178,7 +178,16 @@ def test_secrets_where_compose_puts_them(service):
 
     assert mount["readOnly"] is True
     volume = {item["name"]: item for item in deployment(service)["spec"]["template"]["spec"]["volumes"]}[mount["name"]]
-    assert volume["secret"]["secretName"] == "piano-secrets"
+    if service == "api":
+        sources = [source["secret"] for source in volume["projected"]["sources"]]
+        assert [source["name"] for source in sources] == ["piano-secrets", "piano-stripe"]
+        # A server that does not sell through Stripe has no such Secret.
+        assert sources[1]["optional"] is True
+        assert {item["path"] for item in sources[1]["items"]} == {
+            f"{config.STRIPE_SECRETS}/stripe_api_key", f"{config.STRIPE_SECRETS}/stripe_webhook_secret"
+        }
+    else:
+        assert volume["secret"]["secretName"] == "piano-secrets"
 
 
 def test_only_cloudflared_gets_the_tunnel_token():

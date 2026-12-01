@@ -37,12 +37,12 @@ def test_server_info_exposes_oauth_client_ids_only_when_billing_is_enabled(api_c
     assert disabled.status_code == 200
     assert "google_oauth_client_ids" not in disabled.json()
 
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     enabled = client.get("/api/billing/server-info")
     assert enabled.status_code == 200
     assert enabled.json()["google_oauth_client_ids"] == ["test-client-id"]
 
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     response = client.get("/api/billing/balance")
     assert response.status_code == 401
 
@@ -107,7 +107,7 @@ def google_play_service(monkeypatch, settings, purchase, products=None):
 
     monkeypatch.setattr(billing_routes.time, "sleep", lambda seconds: None)
 
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 5}
     settings.google_play.package_name = "com.example.piano"
     settings.secrets.google_play_service_account = '{"type": "service_account"}'
@@ -239,7 +239,7 @@ def test_google_play_purchase_is_idempotent(api_context, monkeypatch):
     client, settings, _ = api_context
     from app import google_play
 
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 5}
     settings.google_play.package_name = "com.example.piano"
     settings.secrets.google_play_service_account = '{"type": "service_account"}'
@@ -291,7 +291,7 @@ def test_google_play_purchase_is_idempotent(api_context, monkeypatch):
 
 def test_users_are_found_by_authenticated_email(api_context):
     _, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 1}
     billing.credit_purchase("user-1", "starter", "purchase-token", "order-1", "user@example.com")
 
@@ -300,7 +300,7 @@ def test_users_are_found_by_authenticated_email(api_context):
 
 def test_google_play_free_grant_is_thread_safe(api_context):
     client, settings, _ = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.free_minutes = 7
     settings.billing.free_minutes_period = "1d"
 
@@ -316,7 +316,7 @@ def test_google_play_free_grant_is_thread_safe(api_context):
 
 def test_billed_balance_requires_verified_bearer_token(api_context):
     client, settings, _ = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
 
     missing = client.get("/api/billing/balance")
     assert missing.status_code == 401
@@ -331,7 +331,7 @@ def test_billed_balance_requires_verified_bearer_token(api_context):
 def test_invalid_google_token_is_rejected(api_context):
     client, settings, _ = api_context
 
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     response = client.get(
         "/api/billing/balance",
         headers={"Authorization": "Bearer invalid"},
@@ -363,7 +363,7 @@ def test_server_info_tells_how_long_results_are_kept(api_context):
 
 def test_balance_shows_monthly_and_paid_minutes(api_context):
     client, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 10}
     settings.billing.free_minutes = 5
     billing.credit_purchase("user", "starter", "token", "order")

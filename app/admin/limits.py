@@ -125,7 +125,7 @@ def check_per_user_limit(limit: int | None) -> None:
     """AdminError if the per-user limit cannot be set to limit; None is the
     setting."""
     if not billing_enabled():
-        raise AdminError("The per-user limit applies only with billing on; with BILLING_PROVIDER=none only MAX_ACTIVE_JOBS does")
+        raise AdminError("The per-user limit applies only with billing on; with BILLING_PROVIDERS=[] only MAX_ACTIVE_JOBS does")
     if limit is not None and limit < 1:
         raise AdminError("Give the limit as a whole number of 1 or more, or `default`")
 

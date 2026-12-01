@@ -87,6 +87,8 @@ REDIS_USERS = ["operator", "app", "admin-read-only", "admin-read-write"]
 ADMIN_WEB_DATABASE_PASSWORDS = ["postgres-read-only", "postgres-read-write"]
 # The folder of app.config.TUNNEL_TOKEN_FILE, which the workers hide.
 TUNNEL_TOKEN_FOLDER = "secrets/cloudflare"
+# The folder of app.config.STRIPE_SECRETS, which they hide too.
+STRIPE_FOLDER = "secrets/stripe"
 
 
 def parse_duration(text: str) -> float:
@@ -366,6 +368,8 @@ def prepare_files(root: Path) -> list[str]:
     # empty one, which Docker can only mount where a folder exists.
     if create_folders(root, root / TUNNEL_TOKEN_FOLDER):
         created.append(f"created the empty folder {TUNNEL_TOKEN_FOLDER}, for a Cloudflare Tunnel's token")
+    if create_folders(root, root / STRIPE_FOLDER):
+        created.append(f"created the empty folder {STRIPE_FOLDER}, for Stripe's keys")
     # The host drive's free space under Docker Desktop (app/disk.py).
     created += STACKS.prepare_disk_probe(root, COMPOSE_ENV)
     # PostgreSQL, Redis, the API, and the rest beside the worker.

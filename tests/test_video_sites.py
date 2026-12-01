@@ -443,7 +443,7 @@ def test_downloads_retry_little_and_back_off(processes, tmp_path):
 
 def test_refused_job_fails_with_a_code_and_is_refunded(api_context, monkeypatch):
     client, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 10}
     billing.credit_purchase("user", "starter", "token", "order")
     billing.reserve("user", "job", 4)

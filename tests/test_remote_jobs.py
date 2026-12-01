@@ -66,7 +66,7 @@ def completed(midi=MIDI):
 @pytest.fixture
 def remote_env(api_context, monkeypatch):
     _, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 10}
     settings.outsource.provider = "runpod"
     settings.outsource.max_concurrency = 4

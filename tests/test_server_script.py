@@ -520,7 +520,7 @@ def checkout(tmp_path):
 def test_new_installation_gets_env_and_password(checkout):
     created = server.prepare_files(checkout)
 
-    assert len(created) == 6
+    assert len(created) == 7
     assert (checkout / ".env").read_text(encoding="utf-8") == (checkout / ".env.example").read_text(encoding="utf-8")
     assert (checkout / "server.env").read_text(encoding="utf-8") == (
         (checkout / "server.env.example").read_text(encoding="utf-8")
@@ -541,6 +541,7 @@ def test_new_installation_gets_env_and_password(checkout):
     assert created[3] == "created random Redis passwords in secrets/redis: operator, app, admin-read-only, admin-read-write"
     assert created[4] == "created random admin web page passwords in secrets/admin-web: postgres-read-only, postgres-read-write"
     assert created[5] == "created the empty folder secrets/cloudflare, for a Cloudflare Tunnel's token"
+    assert created[6] == "created the empty folder secrets/stripe, for Stripe's keys"
 
 
 def test_an_update_gets_the_missing_redis_passwords(checkout):
@@ -556,6 +557,7 @@ def test_an_update_gets_the_missing_redis_passwords(checkout):
         "created random Redis passwords in secrets/redis: app, admin-read-only, admin-read-write",
         "created random admin web page passwords in secrets/admin-web: postgres-read-only, postgres-read-write",
         "created the empty folder secrets/cloudflare, for a Cloudflare Tunnel's token",
+        "created the empty folder secrets/stripe, for Stripe's keys",
     ]
     assert (checkout / "secrets" / "redis" / "operator").read_text(encoding="utf-8") == "kept"
     assert (checkout / "secrets" / "redis" / "app").is_file()
@@ -624,6 +626,7 @@ def test_existing_files_are_never_changed(checkout):
     (checkout / "secrets" / "postgres_password").write_text("chosen", encoding="utf-8")
     (checkout / "secrets" / "admin-web").mkdir()
     (checkout / "secrets" / "cloudflare").mkdir()
+    (checkout / "secrets" / "stripe").mkdir()
     for name in server.REDIS_USERS:
         (checkout / "secrets" / "redis" / name).write_text("chosen", encoding="utf-8")
     for name in server.ADMIN_WEB_DATABASE_PASSWORDS:

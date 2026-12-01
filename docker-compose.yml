@@ -129,6 +129,9 @@ services:
       # scripts/server.py creates the folder, which must exist to be hidden.
       - type: tmpfs
         target: /run/secrets/cloudflare
+      # And Stripe's keys.
+      - type: tmpfs
+        target: /run/secrets/stripe
     depends_on:
       prepare:
         condition: service_completed_successfully
@@ -165,6 +168,9 @@ services:
       # The tunnel token is hidden too, as from the worker.
       - type: tmpfs
         target: /run/secrets/cloudflare
+      # And Stripe's keys.
+      - type: tmpfs
+        target: /run/secrets/stripe
     depends_on:
       prepare:
         condition: service_completed_successfully

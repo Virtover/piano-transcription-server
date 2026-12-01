@@ -1,6 +1,6 @@
 # 🔐 Google sign-in
 
-Users sign in with their Google account. Sign-in is required when `BILLING_PROVIDER=google_play`, because the Google account is the billing identity. Set it up before [Google Play billing](google-play-billing.md).
+Users sign in with their Google account. Sign-in is required while `BILLING_PROVIDERS` lists any provider, because the Google account is the billing identity. Set it up before [Google Play billing](google-play-billing.md) or [Stripe billing](stripe-billing.md).
 
 ## ⚙️ How it works
 

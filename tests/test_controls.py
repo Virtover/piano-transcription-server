@@ -15,7 +15,7 @@ def auth(token):
 @pytest.fixture
 def billed(api_context, monkeypatch):
     client, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 30}
     for user in ("user", "other"):
         billing.credit_purchase(user, "starter", f"token-{user}", f"order-{user}", f"{user}@example.com")

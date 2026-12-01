@@ -25,8 +25,9 @@ from app.api.routes.account import router as account_router
 from app.api.routes.announcements import router as announcements_router
 from app.api.routes.billing import router as billing_router, server_info
 from app.api.routes.developer import router as developer_router
+from app.api.routes.stripe import router as stripe_router
 from app.config import ensure_valid, settings
-from app import google_play
+from app import google_play, stripe_billing
 from app.google_play import sync_products
 from app.worker.tasks import (
     ABANDONED_JOB_CHECK_INTERVAL,
@@ -241,8 +242,45 @@ def refresh_subscriptions(leader: Leadership | None = None) -> None:
         time.sleep(SUBSCRIPTIONS_INTERVAL)
 
 
+STRIPE_RETRY = 60.0
+
+
+def keep_stripe_prices_synced(synced: bool) -> None:
+    """On every replica, as keep_products_synced."""
+    billing = Billing()
+    retry = STRIPE_RETRY
+    while True:
+        delay = PRODUCTS_REFRESH if synced else min(retry, PRODUCTS_REFRESH)
+        retry = STRIPE_RETRY if synced else retry * 2
+        time.sleep(delay)
+        synced = stripe_billing.sync_catalog(billing)
+
+
+def sync_stripe(leader: Leadership | None = None) -> None:
+    """Make up for webhooks that did not come, start and end periods, and
+    cancel what deleted accounts still pay for. Each on its own: one that
+    fails does not hold back the others."""
+    billing = Billing()
+    events_due = 0.0
+    while True:
+        wait_for_lead(leader)
+        tasks = [stripe_billing.cancel_deleted_accounts, stripe_billing.refresh_subscriptions]
+        if time.monotonic() >= events_due:
+            tasks.append(stripe_billing.sync_events)
+        for task in tasks:
+            try:
+                task(billing)
+                if task is stripe_billing.sync_events:
+                    events_due = time.monotonic() + settings.stripe.sync_interval
+            except stripe_billing.StripeError as error:
+                logger.warning("Stripe: %s failed (%s); it is tried again", task.__name__, error)
+            except Exception:
+                logger.exception("Stripe: %s failed", task.__name__)
+        time.sleep(SUBSCRIPTIONS_INTERVAL)
+
+
 def voided_purchases_enabled() -> bool:
-    return settings.billing.provider == "google_play" and google_play.is_configured()
+    return settings.billing.google_play and google_play.is_configured()
 
 
 app = FastAPI(
@@ -252,6 +290,7 @@ app = FastAPI(
 
 app.include_router(router, prefix="/api")
 app.include_router(billing_router, prefix="/api")
+app.include_router(stripe_router, prefix="/api")
 app.include_router(account_router, prefix="/api")
 app.include_router(announcements_router, prefix="/api")
 app.include_router(developer_router, prefix="/api")
@@ -355,8 +394,12 @@ def sync_billing_catalog() -> None:
         logger.info("Another API replica runs the periodic tasks; this one takes over if it stops")
     leadership.start(on_lead=recover_after_takeover)
     synced = sync_products()
-    if settings.billing.provider == "google_play" and google_play.is_configured():
+    if settings.billing.google_play and google_play.is_configured():
         threading.Thread(target=keep_products_synced, args=(synced,), daemon=True).start()
+    if stripe_billing.is_configured():
+        stripe_synced = stripe_billing.sync_catalog(Billing())
+        threading.Thread(target=keep_stripe_prices_synced, args=(stripe_synced,), daemon=True).start()
+        threading.Thread(target=sync_stripe, args=(leadership,), daemon=True).start()
     enable_transcription_submissions()
     threading.Thread(target=backup_billing_database, args=(leadership,), daemon=True).start()
     threading.Thread(target=monitor_backup_health, args=(leadership,), daemon=True).start()

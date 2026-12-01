@@ -82,7 +82,7 @@ EGRESS_URL = "https://www.cloudflare.com/cdn-cgi/trace"
 # sets if needed. Nor what only the API uses: sign-in, billing, the tunnel,
 # the admin page with its administrators' addresses, the off-site backups.
 # Nodes see only what their workers need.
-NOT_SYNCED_GROUPS = ("service", "database", "node", "auth", "billing", "google_play", "tunnel", "admin_web",
+NOT_SYNCED_GROUPS = ("service", "database", "node", "auth", "billing", "google_play", "stripe", "tunnel", "admin_web",
                      "offsite")
 DEVICE_SETTINGS = {
     "WORKER_THREADS", "WORKER_ENFORCE_CPU", "WORKER_GPU_RESERVE_GIB", "WORKER_CPU_RESERVE_GIB",

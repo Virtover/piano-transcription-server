@@ -424,11 +424,16 @@ def outsourcing_sections(config) -> list[Section]:
 
 
 def google_sections(config) -> list[Section]:
-    enabled = config.billing.provider == "google_play"
+    enabled = config.billing.google_play
     note = (
-        "enabled (BILLING_PROVIDER=google_play)"
+        "enabled (google_play in BILLING_PROVIDERS)"
         if enabled
-        else "not enabled; set BILLING_PROVIDER=google_play to use sign-in and billing"
+        else "not enabled; add google_play to BILLING_PROVIDERS to use sign-in and billing"
+    )
+    # Every provider's buyers sign in with Google.
+    sign_in_note = (
+        f"enabled (BILLING_PROVIDERS: {', '.join(config.billing.providers)})" if config.billing.enabled
+        else "not enabled; billing is off (BILLING_PROVIDERS)"
     )
     package = _or_placeholder(config.google_play.package_name, "GOOGLE_PLAY_PACKAGE_NAME")
     client_count = len([client_id for client_id in config.auth.client_ids if client_id.strip()])
@@ -442,8 +447,8 @@ def google_sections(config) -> list[Section]:
     sign_in = Section(
         "Google sign-in",
         "Google Cloud, OAuth",
-        enabled,
-        note,
+        config.billing.enabled,
+        sign_in_note,
         [
             Requirement(
                 "Project",
@@ -526,6 +531,81 @@ def google_sections(config) -> list[Section]:
         ],
     )
     return [sign_in, play]
+
+
+def stripe_sections(config) -> list[Section]:
+    from app.stripe_billing import API_VERSION, EVENT_TYPES
+
+    enabled = config.billing.stripe
+    note = (
+        "enabled (stripe in BILLING_PROVIDERS)" if enabled
+        else "not enabled; add stripe to BILLING_PROVIDERS to sell through Stripe"
+    )
+    return_url = _or_placeholder(config.stripe.return_url, "STRIPE_RETURN_URL")
+    webhook = (
+        config.stripe.return_url.rsplit("/", 1)[0] + "/webhook" if config.stripe.return_url
+        else "https://<server>/api/billing/stripe/webhook"
+    )
+    products = ", ".join(config.billing.products) or "<set BILLING_PRODUCTS>"
+    plans = ", ".join(config.billing.subscriptions) or "none"
+    managed = config.stripe.managed_payments
+    return [Section(
+        "Stripe",
+        "Stripe",
+        enabled,
+        note,
+        [
+            Requirement(
+                "Account",
+                "an activated account; for testing, a sandbox with its own key, webhook, and prices",
+                "Live and sandbox objects are separate. A server takes events of its key's mode only.",
+            ),
+            Requirement(
+                "Merchant of record",
+                "Managed Payments activated" if managed else "not used (STRIPE_MANAGED_PAYMENTS=false)",
+                "Stripe then handles VAT, disputes, and payment support, and decides the payment methods."
+                if managed else "Taxes, disputes, and payment support are the seller's.",
+            ),
+            Requirement(
+                "Pack prices",
+                f"an active one-time price for each, whose lookup key is the product ID: {products}",
+                "The lookup key is how the server finds the price; products without one are not offered. The price "
+                "must include tax, because apps show it as the final price.",
+                True,
+            ),
+            Requirement(
+                "Plan prices",
+                f"an active recurring price for each, whose lookup key is the product ID: {plans}",
+                "Each paid billing period gives the plan's minutes. Each plan needs a Stripe product of its own.",
+                bool(config.billing.subscriptions),
+            ),
+            Requirement(
+                "API key",
+                "a restricted key saved as secrets/stripe/stripe_api_key that may write customers, checkout "
+                "sessions, subscriptions, subscription schedules, and the customer portal, and read prices, products, "
+                "invoices, invoice payments, payment intents, charges, disputes, and events",
+                "Everything the server does, and no more: it can neither refund nor pay out.",
+                True,
+            ),
+            Requirement(
+                "Webhook",
+                f"one for {webhook}, with API version {API_VERSION}, for: {', '.join(EVENT_TYPES)}; its signing "
+                "secret saved as secrets/stripe/stripe_webhook_secret",
+                "Purchases arrive at once. Missed ones are read every STRIPE_SYNC_INTERVAL. The address must be "
+                "reachable without signing in to anything in front of the server.",
+            ),
+            Requirement(
+                "Failed renewals",
+                "retries on, ending the subscription when they fail",
+                "The plan stays for STRIPE_PAYMENT_GRACE meanwhile.",
+            ),
+            Requirement(
+                "Return page",
+                return_url,
+                "Where Stripe sends the browser after paying; it opens the app.",
+            ),
+        ],
+    )]
 
 
 def tunnel_sections(config) -> list[Section]:
@@ -727,7 +807,7 @@ def offsite_sections(config) -> list[Section]:
 
 def build_requirements(config) -> list[Section]:
     return (
-        database_sections(config) + storage_sections(config) + outsourcing_sections(config) + google_sections(config) + tunnel_sections(config)
+        database_sections(config) + storage_sections(config) + outsourcing_sections(config) + google_sections(config) + stripe_sections(config) + tunnel_sections(config)
         + admin_web_sections(config) + offsite_sections(config)
     )
 

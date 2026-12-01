@@ -840,7 +840,7 @@ async function openUser(who) {
         { label: "Note", render: (row) => row.note || "–" },
       ], account.balance_changes, { empty: "No changes recorded" })),
       iconCard("backup", "green", "Purchases", "Without purchase tokens", table([
-        { label: "Product", key: "product_id" }, { label: "Order", render: (row) => el("span", { class: "mono", text: row.order_id || "–" }) },
+        { label: "Product", key: "product_id" }, { label: "Provider", render: (row) => (row.provider === "stripe" ? "Stripe" : "Google Play") }, { label: "Order", render: (row) => el("span", { class: "mono", text: row.order_id || "–" }) },
         { label: "Minutes", num: true, render: (row) => fmt(row.minutes) },
         { label: "Voided", render: (row) => (row.voided_at ? badge(when(row.voided_at), "bad") : "–") },
       ], account.purchases, { empty: "No purchases" }))),

@@ -36,7 +36,7 @@ def subs(request, api_context, monkeypatch):
     """Billing with free minutes, one product, and two subscription plans,
     on each database there is."""
     client, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 10}
     settings.billing.subscriptions = plans()
     settings.billing.free_minutes = 10
@@ -845,7 +845,7 @@ def test_verification_is_rate_limited_per_account(google):
 
 def test_verification_needs_google_play_billing(google):
     client, settings, _, _ = google
-    settings.billing.provider = "none"
+    settings.billing.providers = []
     assert verify(client).status_code in (401, 409)
 
 

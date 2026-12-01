@@ -1,6 +1,6 @@
 # 💳 Google Play billing
 
-This guide covers the additional setup required when `BILLING_PROVIDER=google_play`. Set up [Google sign-in](google-sign-in.md) first: billing needs it. Uncomment the billing section of [.env.example](../.env.example) in your `.env`, and see [Configuration](configuration.md#billing) for every setting.
+This guide covers the additional setup required when `BILLING_PROVIDERS` lists `google_play`. Set up [Google sign-in](google-sign-in.md) first: billing needs it. Uncomment the billing section of [.env.example](../.env.example) in your `.env`, and see [Configuration](configuration.md#billing) for every setting.
 
 ## 🧭 Setting it up
 

@@ -91,7 +91,7 @@ def make_backups(directory, timestamps):
 
 def test_backup_is_encrypted_and_copied_off_site(offsite, identity):
     settings, billing, store = offsite
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 5}
     billing.credit_purchase("user-1", "starter", "token", "order-1", "user@example.com")
 

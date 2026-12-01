@@ -339,6 +339,53 @@ def check_client_ids(config) -> Result:
     )
 
 
+def check_stripe(config, request: Callable | None = None) -> Result:
+    from app import stripe_billing
+
+    request = request or stripe_billing.request
+    key = stripe_billing.api_key(config) or ""
+    mode = "live" if stripe_billing.live_key(key) else "test"
+    for what, path, parameters in (
+        ("prices", "/v1/prices", {"limit": 1}),
+        ("events", "/v1/events", {"limit": 1}),
+        ("customers", "/v1/customers", {"limit": 1}),
+        ("checkout sessions", "/v1/checkout/sessions", {"limit": 1}),
+        ("subscriptions", "/v1/subscriptions", {"limit": 1}),
+        ("subscription schedules", "/v1/subscription_schedules", {"limit": 1}),
+        ("invoices", "/v1/invoices", {"limit": 1}),
+        ("invoice payments", "/v1/invoice_payments", {"limit": 1}),
+        ("payment intents", "/v1/payment_intents", {"limit": 1}),
+        ("charges", "/v1/charges", {"limit": 1}),
+        ("disputes", "/v1/disputes", {"limit": 1}),
+        ("the customer portal", "/v1/billing_portal/configurations", {"limit": 1}),
+    ):
+        try:
+            request("GET", path, parameters, config=config)
+        except Exception as error:
+            status = getattr(error, "status", None)
+            hint = {
+                401: "Stripe rejected the API key. Create a new restricted key.",
+                403: f"The restricted key may not read {what}; give it the access requirements lists.",
+            }.get(status)
+            return Result("Stripe", "fail", f"Reading {what}: {error}", hint)
+    try:
+        catalog = stripe_billing.read_catalog(config)
+    except Exception as error:
+        return Result("Stripe", "fail", f"Reading the prices: {error}")
+    missing = [
+        product_id for product_id in (*config.billing.products, *config.billing.subscriptions)
+        if product_id not in catalog.packs and product_id not in catalog.plans
+    ]
+    if missing:
+        return Result("Stripe", "warn", f"No active {mode} price with the lookup key: {', '.join(missing)}",
+                      "These are not offered. Give each a price, one-time for a product and recurring for a plan.")
+    plan_products = len({stripe for stripe, ours in catalog.by_stripe_product.items() if ours in catalog.plans})
+    if plan_products < len(catalog.plans):
+        return Result("Stripe", "warn", "Two plans are prices of the same Stripe product",
+                      "Give each plan a product of its own, or users cannot change between them.")
+    return Result("Stripe", "ok", f"{mode} mode, {len(catalog.packs)} products and {len(catalog.plans)} plans")
+
+
 PLAY_HINTS = {
     401: "Google rejected the service account. Its key may be deleted or disabled: create a new JSON key.",
     403: (
@@ -832,9 +879,11 @@ def run_checks(config, features: Collection[str] | None = None) -> list[Result]:
         lambda: check_job_storage(config))
     add("outsourcing", config.outsource.provider == "runpod", lambda: check_runpod(config),
         Result("Outsourcing", "skip", "OUTSOURCE_PROVIDER=none"))
-    add("billing", config.billing.provider == "google_play",
+    add("billing", config.billing.google_play,
         lambda: [check_client_ids(config), check_google_play(config)],
-        Result("Google", "skip", "BILLING_PROVIDER=none"))
+        Result("Google", "skip", "BILLING_PROVIDERS does not list google_play"))
+    add("stripe", config.billing.stripe, lambda: check_stripe(config),
+        Result("Stripe", "skip", "BILLING_PROVIDERS does not list stripe"))
     add("provider_backups", config.database.backups == "provider", lambda: check_database(config))
     add("tunnel", tunnel_enabled(config), lambda: check_tunnel(config),
         Result("Cloudflare Tunnel", "skip", "COMPOSE_PROFILES does not list cloudflare"))

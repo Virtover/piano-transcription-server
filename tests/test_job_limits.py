@@ -23,7 +23,7 @@ def finish(job_id, status="completed"):
 @pytest.fixture
 def billed(api_context):
     _, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 100}
     for user in ("alice", "bob"):
         billing.credit_purchase(user, "starter", f"token-{user}", f"order-{user}")

@@ -287,7 +287,7 @@ def test_every_feature_marked_online_has_a_check(default_settings, monkeypatch):
     # Everything on.
     settings = default_settings
     settings.storage.bucket, settings.jobs.storage, settings.outsource.provider = "audio", "s3", "runpod"
-    settings.billing.provider, settings.database.backups = "google_play", "provider"
+    settings.billing.providers, settings.database.backups = ["google_play", "stripe"], "provider"
     settings.tunnel.compose_profiles = "cloudflare,admin"
     settings.admin_web.mode = "read-only"
     settings.offsite.bucket, settings.error_report.url = "backups", "https://errors.example"

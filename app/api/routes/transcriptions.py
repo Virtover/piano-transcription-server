@@ -173,14 +173,14 @@ def developer_details(job_id: str, job: dict[str, str]) -> DeveloperJobDetails:
 
 
 def current_user_balance(user_id: str | None) -> int | None:
-    if settings.billing.provider == "none" or not user_id:
+    if not settings.billing.enabled or not user_id:
         return None
     billing.renew_monthly_minutes(user_id)
     return billing.get_balance(user_id)
 
 
 def require_job_owner(job: dict[str, str], authenticated_user_id: str | None) -> None:
-    if settings.billing.provider != "none" and job.get("user_id") != authenticated_user_id:
+    if settings.billing.enabled and job.get("user_id") != authenticated_user_id:
         raise HTTPException(status_code=404, detail="Transcription job not found")
 
 

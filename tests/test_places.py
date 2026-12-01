@@ -125,7 +125,7 @@ def test_the_launchers_places_are_read_from_the_environment(monkeypatch, value, 
 @pytest.fixture
 def worker(api_context, monkeypatch):
     _, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 10}
     billing.credit_purchase("user", "starter", "token", "order")
     monkeypatch.setattr(tasks, "PLACE_CHECK_INTERVAL", 0.01)
