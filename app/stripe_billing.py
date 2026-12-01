@@ -13,7 +13,7 @@ import logging
 import re
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Iterator
 from urllib.parse import urlsplit
 
@@ -184,6 +184,14 @@ class Price:
     currency: str
     interval: str | None = None
     interval_count: int = 1
+    # The same price in other currencies, in their minor units.
+    options: dict = field(default_factory=dict)
+    stripe_product: str = ""
+    tax_behavior: str = "inclusive"
+
+    def amounts(self) -> dict[str, int]:
+        """Every currency it is sold in, its own first."""
+        return {self.currency: self.amount, **self.options}
 
 
 @dataclass(frozen=True)
@@ -219,6 +227,7 @@ def read_catalog(config=None) -> Catalog:
     for start in range(0, len(wanted), LOOKUP_KEYS):
         answer = request("GET", "/v1/prices", {
             "lookup_keys": wanted[start:start + LOOKUP_KEYS], "active": True, "limit": 100,
+            "expand": ["data.currency_options"],
         }, config=config)
         for item in answer.get("data") or []:
             product_id = item.get("lookup_key")
@@ -226,9 +235,17 @@ def read_catalog(config=None) -> Catalog:
             amount = item.get("unit_amount")
             if not isinstance(amount, int) or amount <= 0 or not item.get("active"):
                 continue
+            options = {
+                currency: option["unit_amount"]
+                for currency, option in (item.get("currency_options") or {}).items()
+                if currency != item["currency"] and isinstance(option.get("unit_amount"), int)
+                and option["unit_amount"] > 0
+            }
+            stripe_product = item["product"] if isinstance(item["product"], str) else item["product"]["id"]
             price = Price(item["id"], product_id, amount, item["currency"],
                           recurring["interval"] if recurring else None,
-                          recurring.get("interval_count", 1) if recurring else 1)
+                          recurring.get("interval_count", 1) if recurring else 1,
+                          options, stripe_product, item.get("tax_behavior") or "inclusive")
             if product_id in config.billing.products and not recurring:
                 packs[product_id] = price
             elif product_id in config.billing.subscriptions and recurring:
@@ -399,24 +416,31 @@ def _customer(billing: Billing, user_id: str, email: str) -> str:
     return customer
 
 
-def create_checkout(billing: Billing, user_id: str, email: str, product_id: str, request_id: str) -> dict:
-    """A Checkout session for one product, at Stripe's price. The same
-    request_id gives the same session again."""
+def create_checkout(
+    billing: Billing, user_id: str, email: str, product_id: str, request_id: str, currency: str | None = None,
+) -> dict:
+    """A Checkout session for one product, at Stripe's price, in currency,
+    one the price has; by default its own. The same request_id gives the
+    same session again."""
     plan = catalog().plans.get(product_id)
     price = plan or catalog().packs[product_id]
+    currency = currency or price.currency
+    if currency not in price.amounts():
+        # The app showed a price this server no longer has.
+        raise Refused("request_expired", "This price is no longer offered; start it again")
     if plan is not None:
         if billing.subscriptions_renewing_elsewhere(user_id, PROVIDER):
             raise Refused("subscription_elsewhere", "A plan bought through another store is running")
         if billing.running_subscription(user_id, PROVIDER) is not None:
             raise Refused("subscription_exists", "A plan is running already; change it instead")
-    key = hashlib.sha256(f"{user_id}:{product_id}:{request_id}".encode()).hexdigest()
+    key = hashlib.sha256(f"{user_id}:{product_id}:{currency}:{request_id}".encode()).hexdigest()
     for attempt in (1, 2):
         customer = _customer(billing, user_id, email)
         try:
             if plan is not None:
                 _expire_open_checkouts(customer, request_key=key)
             session = request("POST", "/v1/checkout/sessions", _checkout_parameters(
-                user_id, customer, product_id, price, plan is not None, key
+                user_id, customer, product_id, price, plan is not None, key, currency
             ), idempotency_key=f"checkout-{key}-{customer}")
         except StripeError as error:
             if attempt == 1 and error.code == "resource_missing" and error.param == "customer":
@@ -440,7 +464,9 @@ def create_checkout(billing: Billing, user_id: str, email: str, product_id: str,
     raise AssertionError("unreachable")
 
 
-def _checkout_parameters(user_id: str, customer: str, product_id: str, price: Price, plan: bool, key: str) -> dict:
+def _checkout_parameters(
+    user_id: str, customer: str, product_id: str, price: Price, plan: bool, key: str, currency: str,
+) -> dict:
     metadata = {"user_id": user_id, "product_id": product_id, "request": key}
     if not plan:
         # Those the buyer was shown, whatever the settings say when it is paid.
@@ -450,6 +476,8 @@ def _checkout_parameters(user_id: str, customer: str, product_id: str, price: Pr
         "customer": customer,
         "client_reference_id": user_id,
         "line_items": [{"price": price.id, "quantity": 1}],
+        # The amount the app showed, from the price's own currency options.
+        "currency": currency,
         "metadata": metadata,
         "success_url": settings.stripe.return_url,
         "cancel_url": settings.stripe.return_url,

@@ -142,6 +142,9 @@ class StripeOffer(BaseModel):
     # In the currency's smallest unit, taxes included.
     price_minor: int
     currency: str
+    # The same in every currency it is sold in, which checkout charges as
+    # shown: {"pln": 1899, "eur": 449}.
+    prices: dict[str, int]
 
 
 class StripeSubscriptionOffer(BaseModel):
@@ -153,6 +156,7 @@ class StripeSubscriptionOffer(BaseModel):
     max_video_length_minutes: int | None = None
     price_minor: int
     currency: str
+    prices: dict[str, int]
     interval: str
     interval_count: int
 
@@ -522,7 +526,8 @@ def stripe_info(levels: dict[str, int]) -> StripeInfo:
     return StripeInfo(
         offers=[
             StripeOffer(product_id=product_id, transcription_minutes=minutes,
-                        price_minor=catalog.packs[product_id].amount, currency=catalog.packs[product_id].currency)
+                        price_minor=catalog.packs[product_id].amount, currency=catalog.packs[product_id].currency,
+                        prices=catalog.packs[product_id].amounts())
             for product_id, minutes in settings.billing.products.items() if product_id in catalog.packs
         ],
         subscriptions=sorted((
@@ -530,6 +535,7 @@ def stripe_info(levels: dict[str, int]) -> StripeInfo:
                 product_id=product_id, name=plan.name, minutes_per_period=plan.minutes, unlimited=plan.unlimited,
                 level=levels[product_id], max_video_length_minutes=plan_video_minutes(product_id),
                 price_minor=catalog.plans[product_id].amount, currency=catalog.plans[product_id].currency,
+                prices=catalog.plans[product_id].amounts(),
                 interval=catalog.plans[product_id].interval, interval_count=catalog.plans[product_id].interval_count,
             )
             for product_id, plan in settings.billing.subscriptions.items() if product_id in catalog.plans

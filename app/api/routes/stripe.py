@@ -34,6 +34,9 @@ class CheckoutRequest(BaseModel):
     product_id: str = Field(min_length=1, max_length=200)
     # Made by the app, the same for a retry: it then gets the same checkout.
     request_id: UUID
+    # One of the offer's prices' currencies, the one the app showed; by
+    # default the price's own.
+    currency: str | None = Field(default=None, pattern=r"^[a-z]{3}$")
 
 
 class CheckoutResponse(BaseModel):
@@ -88,7 +91,8 @@ def checkout(request: CheckoutRequest, user: AuthenticatedUser = Depends(buyer))
     if request.product_id not in catalog.packs and request.product_id not in catalog.plans:
         raise HTTPException(status_code=400, detail="Unknown product")
     made = asked(lambda: stripe_billing.create_checkout(
-        billing_routes.billing, user.user_id, user.email, request.product_id, str(request.request_id)
+        billing_routes.billing, user.user_id, user.email, request.product_id, str(request.request_id),
+        request.currency,
     ))
     return CheckoutResponse(**made)
 

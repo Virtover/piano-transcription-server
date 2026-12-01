@@ -534,6 +534,23 @@ class StripeSettings(BaseSettings):
     sync_interval: Duration = 5 * 60.0
     # How long a plan stays while Stripe retries a failed renewal payment.
     payment_grace: Duration = 3 * 24 * 60 * 60.0
+    # Currencies prices are also sold in, made from the main price with the
+    # European Central Bank's rates (app/stripe_prices.py). Empty: only the
+    # main price's.
+    currencies: list[str] = Field(default_factory=lambda: [
+        "eur", "usd", "gbp", "chf", "czk", "sek", "nok", "dkk", "ron", "huf", "cad", "aud", "jpy",
+    ])
+    # How far, in percent, the rates may move a local price before a new one
+    # replaces it.
+    price_drift: float = Field(default=5.0, gt=0, le=50)
+
+    @field_validator("currencies")
+    @classmethod
+    def _currency_codes(cls, value: list[str]) -> list[str]:
+        codes = [code.strip().lower() for code in value]
+        if any(not re.fullmatch(r"[a-z]{3}", code) for code in codes) or len(set(codes)) != len(codes):
+            raise ValueError("must be distinct three-letter currency codes, as [\"eur\", \"usd\"]")
+        return codes
 
     @field_validator("return_url")
     @classmethod

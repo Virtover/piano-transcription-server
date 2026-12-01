@@ -11,7 +11,9 @@ from uuid import uuid4
 
 import pytest
 
-from app import stripe_billing
+from decimal import Decimal
+
+from app import stripe_billing, stripe_prices
 from app.api.routes.stripe import MAX_WEBHOOK_BYTES, webhooks
 from app.billing import DELETED_USER_ID, Billing
 from app.config import SubscriptionPlan
@@ -61,6 +63,12 @@ class FakeStripe:
     def answer(self, method, path, params):
         parts = path.split("/")
         if path == "prices":
+            if method == "POST":
+                made = {**params, "id": self.new("price_"), "active": True}
+                made["currency_options"] = {**params["currency_options"], params["currency"]: {
+                    "unit_amount": params["unit_amount"], "tax_behavior": params["tax_behavior"]}}
+                self.prices[params["lookup_key"]] = made
+                return made
             return {"data": [self.prices[key] for key in params.get("lookup_keys", []) if key in self.prices]}
         if parts[0] == "prices":
             return {"id": parts[1], "lookup_key": None}
@@ -189,6 +197,7 @@ def shop(request, api_context, monkeypatch):
     settings.stripe.return_url = "https://example.com/api/billing/stripe/return"
     settings.secrets.stripe_api_key = "rk_test_key"
     settings.secrets.stripe_webhook_secret = SECRET
+    settings.stripe.currencies = ["eur", "usd", "jpy"]
     if request.param == "postgres":
         import psycopg
 
@@ -249,7 +258,8 @@ def test_server_info_has_the_prices_of_stripe(shop):
     assert info["billing_provider"] == "stripe" and info["billing_providers"] == ["stripe"]
     assert info["offers"] == [] and info["subscriptions"] == []
     assert info["stripe"]["offers"][0] == {
-        "product_id": "starter", "transcription_minutes": 25, "price_minor": 1899, "currency": "pln"
+        "product_id": "starter", "transcription_minutes": 25, "price_minor": 1899, "currency": "pln",
+        "prices": {"pln": 1899},
     }
     assert [plan["product_id"] for plan in info["stripe"]["subscriptions"]] == ["sub_pro", "sub_unlimited"]
     assert info["stripe"]["subscriptions"][0]["interval"] == "month"
@@ -1009,6 +1019,66 @@ def test_a_server_error_of_stripe_asks_for_a_new_request(shop, monkeypatch):
 
     monkeypatch.setattr(FakeStripe, "answer", failing)
     assert checkout(client, status=409)["detail"]["error_code"] == "request_expired"
+
+
+RATES = {"eur": Decimal(1), "pln": Decimal("4.2"), "usd": Decimal("1.08"), "jpy": Decimal("160"), "huf": Decimal("355")}
+
+
+@pytest.mark.parametrize(("amount", "target", "expected"), [
+    (1899, "eur", 449), (6149, "eur", 1499), (15399, "eur", 3699), (1899, "usd", 489), (1899, "jpy", 719), (1899, "huf", 159900),
+])
+def test_local_amounts_are_round(amount, target, expected):
+    assert stripe_prices.local_amount(amount, "pln", target, RATES) == expected
+
+
+def test_local_prices_are_made_once_and_again_after_a_drift(shop, monkeypatch):
+    client, billing, stripe = shop
+    rates = dict(RATES)
+    monkeypatch.setattr(stripe_prices, "read_rates", lambda: rates)
+
+    assert stripe_prices.refresh_prices(billing) == 4
+    offer = client.get("/api/billing/server-info").json()["stripe"]["offers"][0]
+    assert offer["prices"] == {"pln": 1899, "eur": 449, "usd": 489, "jpy": 719}
+    made = [params for method, path, params in stripe.calls if method == "POST" and path == "/v1/prices"]
+    assert made[0]["transfer_lookup_key"] is True and made[0]["currency_options"]["eur"]["tax_behavior"] == "inclusive"
+    assert stripe_prices.refresh_prices(billing) == 0
+
+    # Read again when old; a small move changes nothing, a large one makes new prices.
+    billing.set_state(stripe_prices.RATES_KEY, "")
+    rates["eur"] = Decimal("1.02")
+    assert stripe_prices.refresh_prices(billing) == 0
+    billing.set_state(stripe_prices.RATES_KEY, "")
+    rates["usd"] = Decimal("1.3")
+    assert stripe_prices.refresh_prices(billing) == 4
+
+
+def test_without_rates_the_last_ones_are_used(shop, monkeypatch):
+    _, billing, _ = shop
+    monkeypatch.setattr(stripe_prices, "read_rates", lambda: RATES)
+    stripe_prices.rates(billing)
+    saved = json.loads(billing.get_state(stripe_prices.RATES_KEY))
+    billing.set_state(stripe_prices.RATES_KEY, json.dumps({**saved, "at": 0}))
+
+    def down():
+        raise OSError("offline")
+
+    monkeypatch.setattr(stripe_prices, "read_rates", down)
+    assert stripe_prices.rates(billing)["eur"] == 1
+
+
+def test_checkout_charges_the_currency_the_app_showed(shop, monkeypatch):
+    client, billing, stripe = shop
+    monkeypatch.setattr(stripe_prices, "read_rates", lambda: RATES)
+    stripe_prices.refresh_prices(billing)
+    answer = client.post("/api/billing/stripe/checkout", headers=USER,
+                         json={"product_id": "starter", "request_id": str(uuid4()), "currency": "eur"})
+    assert answer.status_code == 200
+    made = [params for method, path, params in stripe.calls if path == "/v1/checkout/sessions" and method == "POST"]
+    assert made[-1]["currency"] == "eur" and made[-1]["line_items"][0]["price"] == stripe.prices["starter"]["id"]
+
+    refused = client.post("/api/billing/stripe/checkout", headers=USER,
+                          json={"product_id": "starter", "request_id": str(uuid4()), "currency": "brl"})
+    assert refused.json()["detail"]["error_code"] == "request_expired"
 
 
 def test_a_crash_between_giving_and_remembering_gives_once(shop, monkeypatch):

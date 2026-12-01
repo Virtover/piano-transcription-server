@@ -570,7 +570,8 @@ def stripe_sections(config) -> list[Section]:
                 "Pack prices",
                 f"an active one-time price for each, whose lookup key is the product ID: {products}",
                 "The lookup key is how the server finds the price; products without one are not offered. The price "
-                "must include tax, because apps show it as the final price.",
+                "must include tax, because apps show it as the final price. The server adds the STRIPE_CURRENCIES "
+                "amounts itself, in a new price that takes the lookup key.",
                 True,
             ),
             Requirement(
@@ -582,9 +583,10 @@ def stripe_sections(config) -> list[Section]:
             Requirement(
                 "API key",
                 "a restricted key saved as secrets/stripe/stripe_api_key that may write customers, checkout "
-                "sessions, subscriptions, subscription schedules, and the customer portal, and read prices, products, "
+                "sessions, subscriptions, subscription schedules, prices, and the customer portal, and read products, "
                 "invoices, invoice payments, payment intents, charges, disputes, and events",
-                "Everything the server does, and no more: it can neither refund nor pay out.",
+                "Everything the server does, and no more: it can neither refund nor pay out. It writes prices for "
+                "the local ones of STRIPE_CURRENCIES.",
                 True,
             ),
             Requirement(

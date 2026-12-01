@@ -161,6 +161,8 @@ Prints what a setting or secret is without reading the code and this page: the f
 | `STRIPE_MANAGED_PAYMENTS` | `true` | Sell with Stripe as merchant of record, which handles VAT, disputes, and payment support. See [Stripe billing](stripe-billing.md#-setting-it-up). |
 | `STRIPE_SYNC_INTERVAL` | `5m` | How often purchases and changes whose webhook did not come are read from Stripe. |
 | `STRIPE_PAYMENT_GRACE` | `3d` | How long a plan stays after its paid period while Stripe retries a failed renewal payment. |
+| `STRIPE_CURRENCIES` | `["eur","usd","gbp","chf","czk","sek","nok","dkk","ron","huf","cad","aud","jpy"]` | Currencies every Stripe price is also sold in, at amounts the server sets from its own price and the European Central Bank's reference rates: two significant figures less one minor unit, as 4.49 EUR for 18.99 PLN, taxes included. Apps show the buyer's, which checkout then charges. `[]` sells in the prices' own currency alone. See [Local prices](stripe-billing.md#-local-prices). |
+| `STRIPE_PRICE_DRIFT` | `5` | How far, in percent, the rates may move a local amount before a new price replaces the old one. Subscriptions keep the price they were bought at. |
 
 `google_play` in `BILLING_PROVIDERS` also requires the secret `google_play_service_account.json`. The API refuses to start if the package name, the OAuth client IDs, or the secret is missing. See the [Google Play billing guide](google-play-billing.md). `stripe` requires `STRIPE_RETURN_URL`, the client IDs, and the secrets `stripe/stripe_api_key` and `stripe/stripe_webhook_secret`; see [Stripe billing](stripe-billing.md). The optional complete URL secret file is named `database_url` (not an environment variable).
 

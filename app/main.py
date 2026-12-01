@@ -27,7 +27,7 @@ from app.api.routes.billing import router as billing_router, server_info
 from app.api.routes.developer import router as developer_router
 from app.api.routes.stripe import router as stripe_router
 from app.config import ensure_valid, settings
-from app import google_play, stripe_billing
+from app import google_play, stripe_billing, stripe_prices
 from app.google_play import sync_products
 from app.worker.tasks import (
     ABANDONED_JOB_CHECK_INTERVAL,
@@ -261,10 +261,12 @@ def sync_stripe(leader: Leadership | None = None) -> None:
     cancel what deleted accounts still pay for. Each on its own: one that
     fails does not hold back the others."""
     billing = Billing()
-    events_due = 0.0
+    events_due = prices_due = 0.0
     while True:
         wait_for_lead(leader)
         tasks = [stripe_billing.cancel_deleted_accounts, stripe_billing.refresh_subscriptions]
+        if time.monotonic() >= prices_due:
+            tasks.append(stripe_prices.refresh_prices)
         if time.monotonic() >= events_due:
             tasks.append(stripe_billing.sync_events)
         for task in tasks:
@@ -272,6 +274,8 @@ def sync_stripe(leader: Leadership | None = None) -> None:
                 task(billing)
                 if task is stripe_billing.sync_events:
                     events_due = time.monotonic() + settings.stripe.sync_interval
+                if task is stripe_prices.refresh_prices:
+                    prices_due = time.monotonic() + stripe_prices.REFRESH
             except stripe_billing.StripeError as error:
                 logger.warning("Stripe: %s failed (%s); it is tried again", task.__name__, error)
             except Exception:

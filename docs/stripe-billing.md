@@ -49,9 +49,17 @@ Products and plans are those of `BILLING_PRODUCTS` and `BILLING_SUBSCRIPTIONS`. 
 
 `STRIPE_MANAGED_PAYMENTS=true`, the default, sells with Stripe as merchant of record: it handles VAT, disputes, and payment support, for a fee, and chooses the payment methods, which do not include every local one. With `false` these are the seller's, and the account's payment methods are offered. A running plan stays as it was bought.
 
+## 🌍 Local prices
+
+Each price is sold in its own currency and in every currency of `STRIPE_CURRENCIES`. The server sets those amounts itself, from the price's own amount and the European Central Bank's reference rates, rounded to two significant figures less one minor unit: 18.99 PLN is 4.49 EUR. Taxes are included, as in the main price. Apps show the price in the currency of the phone's region, or the price's own where it has none, and checkout charges exactly that amount in that currency.
+
+Prices at Stripe never change. The leading API reads the rates every 6 hours. When they have moved a local amount more than `STRIPE_PRICE_DRIFT` percent, or a currency was added, it makes a new price with the new amounts, which takes the product's lookup key. New purchases get the new price; subscriptions keep theirs. To change a price yourself, change only its own amount, in a new price with the lookup key: the local amounts follow.
+
+While the rates cannot be read, the last ones are used. Buyers in a currency without a local amount pay the price's own, which Stripe may convert at checkout.
+
 ## 🔄 Purchase flow
 
-1. The app sends `product_id` and a `request_id` it made to `POST /api/billing/stripe/checkout`, and opens the `url` it gets. A repeat with the same `request_id` gets the same checkout, so a lost answer never makes a second one.
+1. The app sends `product_id`, a `request_id` it made, and the `currency` it showed to `POST /api/billing/stripe/checkout`, and opens the `url` it gets. A repeat with the same `request_id` gets the same checkout, so a lost answer never makes a second one.
 2. The user pays on Stripe's page, which then opens `/api/billing/stripe/return`. That page only opens the app again. It gives nothing.
 3. The app asks `POST /api/billing/stripe/checkout/status`. The server reads the checkout from Stripe and, if it was paid, gives what it bought.
 
