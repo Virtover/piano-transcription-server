@@ -97,7 +97,7 @@ def test_the_test_clusters_services_are_the_names_the_settings_use():
 
     assert names == {"redis", "postgres", "seaweed"}
     assert "@redis:6379" in kube.LOCAL_SETTINGS["REDIS_URL"]
-    assert kube.LOCAL_SETTINGS["STORAGE_ENDPOINT"].endswith(":8333")
+    assert kube.LOCAL_SETTINGS["STORAGE_ENDPOINT"].endswith(":18333")
 
 
 def test_the_namespace_is_the_one_keda_scrapes():
@@ -388,7 +388,26 @@ def test_the_test_clusters_services_and_its_pc_get_in():
     assert ports == {container("api")["ports"][0]["containerPort"], 8333}
     # The storage at host.docker.internal, a private address, and only its port.
     assert selected(local["to-this-pc"]) == selected(egress_rules()[0])
-    assert local["to-this-pc"]["spec"]["egress"] == [{"ports": [{"port": 8333, "protocol": "TCP"}]}]
+    assert local["to-this-pc"]["spec"]["egress"] == [{"ports": [{"port": 18333, "protocol": "TCP"}]}]
+
+
+def test_the_test_cluster_leaves_the_hubs_ports_free():
+    """Docker Desktop holds a LoadBalancer's port on the PC until it restarts,
+    so the test cluster must never take a port a hub publishes."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("kube_script", ROOT / "scripts" / "kube.py")
+    kube = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(kube)
+    hub = yaml.safe_load((ROOT / "docker-compose.hub.yml").read_text(encoding="utf-8"))
+    hub_ports = {int(entry.rsplit(":", 2)[-2]) for service in hub["services"].values()
+                 for entry in service.get("ports", [])}
+    services = [item for item in yaml.safe_load_all((ROOT / "deploy/kubernetes/local/services.yaml").read_text(
+        encoding="utf-8")) if item and item.get("kind") == "Service" and item["spec"].get("type") == "LoadBalancer"]
+    published = {port["port"] for item in services for port in item["spec"]["ports"]}
+
+    assert published and not published & hub_ports
+    assert f":{max(published)}" in kube.LOCAL_SETTINGS["STORAGE_ENDPOINT"]
 
 
 @pytest.mark.parametrize("service", ["api", "cloudflared"])

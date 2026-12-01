@@ -48,6 +48,7 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import sys
 import time
 from pathlib import Path
@@ -677,6 +678,8 @@ def restart(args, stack: Stack, clock: Clock) -> int:
         return 1
     if args.command:
         say("custom --command: nothing is built before the countdown ends")
+    if not hub_ports_free(stack):
+        return 1
     code = countdown(stack, clock, "restart", args, build_images=not (args.command or args.no_build))
     if code is not None:
         return code
@@ -734,6 +737,8 @@ def remove_stale_containers(stack: Stack) -> None:
 def start(args, stack: Stack, clock: Clock) -> int:
     if not prepare(stack):
         return 1
+    if not hub_ports_free(stack):
+        return 1
     say("starting")
     remove_stale_containers(stack)
     # Built every time, so a start after an update never runs old code; an
@@ -755,6 +760,70 @@ def start(args, stack: Stack, clock: Clock) -> int:
 
 def hub_values(stack: Stack) -> dict[str, str]:
     return NODES.env_values(stack.root / COMPOSE_ENV) if isinstance(stack, ComposeStack) else {}
+
+
+def port_in_use(address: str, port: int) -> bool:
+    """Whether a program listens on the port: Docker Desktop's forwards
+    answer, and on Windows binding the address alone would not show those
+    on every address."""
+    try:
+        with socket.create_connection((address, port), timeout=1):
+            return True
+    except OSError:
+        pass
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind((address, port))
+        except OSError:
+            return True
+    return False
+
+
+def held_hub_ports(stack: Stack, probe=port_in_use) -> list[int]:
+    """The hub's published ports (docker-compose.hub.yml) another program
+    holds. Docker Desktop then fails the start halfway, after it stopped
+    the old containers; this is asked before anything changes."""
+    values = hub_values(stack)
+    if not values.get("HUB_ADDRESS"):
+        return []
+    address = values.get("HUB_BIND_ADDRESS") or "127.0.0.1"
+    result = stack.docker(stack.compose() + ["ps", "--format", "{{.Ports}}"], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+    own = result.stdout or "" if result.returncode == 0 else ""
+    return [port for port in NODES.HUB_PORTS if f":{port}->" not in own and probe(address, port)]
+
+
+# What Docker Desktop's Kubernetes (kind) runs for a LoadBalancer Service: a
+# container on the network kind, hidden from `docker ps`, that publishes the
+# Service's port on this machine. Turning Kubernetes off while the test
+# cluster runs leaves it, and Docker starts it again at every start.
+KIND_LOAD_BALANCER = "kindccm-"
+
+
+def kind_load_balancers(stack: Stack) -> list[str]:
+    result = stack.docker(["docker", "network", "inspect", "kind", "--format",
+                           "{{range .Containers}}{{.Name}} {{end}}"], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+    if result.returncode != 0:
+        return []
+    return [name for name in (result.stdout or "").split() if name.startswith(KIND_LOAD_BALANCER)]
+
+
+def hub_ports_free(stack: Stack, probe=port_in_use) -> bool:
+    held = held_hub_ports(stack, probe)
+    orphans = kind_load_balancers(stack) if held else []
+    if orphans:
+        say(f"port {', '.join(map(str, held))}, which the hub publishes for its nodes, is held, so nothing was "
+            "changed. Docker Desktop's Kubernetes left the load balancer of a test cluster that is gone, which "
+            "Docker starts again every time: remove it with `docker rm -f " + " ".join(orphans) + "`, or turn "
+            "Kubernetes on and run `python scripts/kube.py local down`")
+        return False
+    for port in held:
+        say(f"port {port} on this machine, which the hub publishes for its nodes, is held by another program, "
+            "so nothing was changed. `netstat -ano` (Windows) or `ss -ltnp` (Linux) shows which. When it is "
+            "Docker Desktop itself (com.docker.backend), it kept the port for a Kubernetes test cluster or a "
+            "container that is gone: restart Docker Desktop")
+    return not held
 
 
 def serve_hub(stack: Stack) -> None:

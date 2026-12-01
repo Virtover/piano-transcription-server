@@ -105,7 +105,7 @@ COMPONENT_HEADER = ("# Written by scripts/kube.py from cluster.env on every up, 
 # outsourcing, no billing, and no reports to the real error monitor.
 LOCAL_SETTINGS = {
     "REDIS_URL": "redis://app@redis:6379/0",
-    "STORAGE_ENDPOINT": "http://host.docker.internal:8333",
+    "STORAGE_ENDPOINT": "http://host.docker.internal:18333",
     "STORAGE_BUCKET": "piano-local",
     "STORAGE_REGION": "us-east-1",
     "OUTSOURCE_PROVIDER": "none",

@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 API_BASE = "https://api.stripe.com"
 # Pinned, so that Stripe's answers keep their shape.
-API_VERSION = "2026-09-30.endive"
+API_VERSION = "2026-11-18.endive"
 TIMEOUT = (5, 20)
 # Tries of a request that changes nothing twice: a GET, or a POST with a key.
 ATTEMPTS = 3

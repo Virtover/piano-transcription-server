@@ -180,8 +180,11 @@ spec:
           secret:
             secretName: piano-seaweed
 ---
-# On localhost:8333 of this PC, which pods reach as host.docker.internal:8333:
+# On localhost:18333 of this PC, which pods reach as host.docker.internal:18333:
 # the signed links to results work from the pods and from a browser alike.
+# Not 8333, which a home cluster's hub on the same PC publishes: Docker
+# Desktop keeps a LoadBalancer's port until it restarts, also after the
+# cluster is gone.
 apiVersion: v1
 kind: Service
 metadata:
@@ -191,4 +194,5 @@ spec:
   selector:
     app: seaweed
   ports:
-    - port: 8333
+    - port: 18333
+      targetPort: 8333

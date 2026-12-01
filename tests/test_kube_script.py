@@ -140,7 +140,7 @@ def test_local_up_runs_everything_after_one_question(project):
 SERVICES = {"items": [
     {"metadata": {"name": "api"}, "spec": {"type": "LoadBalancer", "ports": [{"port": 8080}]},
      "status": {"loadBalancer": {"ingress": [{"hostname": "localhost"}]}}},
-    {"metadata": {"name": "seaweed"}, "spec": {"type": "LoadBalancer", "ports": [{"port": 8333}]},
+    {"metadata": {"name": "seaweed"}, "spec": {"type": "LoadBalancer", "ports": [{"port": 18333}]},
      "status": {"loadBalancer": {}}},
     {"metadata": {"name": "redis"}, "spec": {"type": "ClusterIP", "ports": [{"port": 6379}]}, "status": {}},
 ]}
@@ -154,7 +154,7 @@ def test_local_up_stops_where_docker_desktop_did_not_open_a_port(project):
     assert kube.deploy(first=True) == 1
 
     # Named with its port, and the way out; no bucket or check against storage nobody can reach.
-    assert "Docker Desktop did not open seaweed (8333)" in script.text
+    assert "Docker Desktop did not open seaweed (18333)" in script.text
     assert "api (8080)" not in script.text and "redis" not in script.text.split("did not open")[1].split("\n")[0]
     assert "restart Docker Desktop" in script.text
     assert not cluster.ran("exec", "deploy/api", "python", "-c")

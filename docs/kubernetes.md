@@ -68,9 +68,9 @@ The tag of the images changes with every build, so `scripts/kube.py` writes it, 
 * **Two API replicas**, on `http://localhost:8080`, beside a Compose stack on `8000`.
 * **CPU workers, added by KEDA** as the queue grows, up to 3, each taking the jobs its CPU and memory allow, as GPU workers on a real cluster; `local up` installs KEDA when it is missing.
 * **Its own choices** in `local/kustomization.yaml`, without `cluster.env` or the admin web page.
-* **No tunnel, billing, outsourcing, or error reports:** `settings.env` is `server.env` with those off, and the services above. Storage is at `host.docker.internal:8333`, so signed links to results work from the pods and from a browser.
+* **No tunnel, billing, outsourcing, or error reports:** `settings.env` is `server.env` with those off, and the services above. Storage is at `host.docker.internal:18333`, not 8333, which a [home cluster's hub](cluster.md) on the same PC publishes, so signed links to results work from the pods and from a browser.
 
-`local up` stops, naming the port, when Docker Desktop does not open `8080` or `8333` on this PC: another program holds it, or Docker Desktop kept the port for a test cluster that is gone, which only restarting Docker Desktop releases. `netstat -ano` shows what listens on it.
+`local up` stops, naming the port, when Docker Desktop does not open `8080` or `18333` on this PC: another program holds it, or Docker Desktop kept the port for a test cluster that is gone, which only restarting Docker Desktop releases. `netstat -ano` shows what listens on it. Run `python scripts/kube.py local down` before turning Kubernetes off in Docker Desktop: otherwise the load balancers of the test cluster's Services stay, hidden from `docker ps`, and Docker starts them again at every start, holding their ports. `python scripts/server.py start` names them, with the command that removes them.
 
 `python scripts/kube.py local down` removes it, with its database; KEDA stays installed. To see the scaling, submit a few uploads and watch `python scripts/kube.py local status`.
 
