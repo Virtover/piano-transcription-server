@@ -401,6 +401,16 @@ def test_stripe_down_is_a_502_and_changes_nothing(shop):
     assert balance(client)["paid_minutes"] == 0
 
 
+def test_a_request_stripe_refuses_is_no_outage(shop, monkeypatch):
+    client, _, _ = shop
+
+    def refused(*args, **kwargs):
+        raise stripe_billing.StripeError("Stripe answered HTTP 400 (parameter_unknown)", 400, "parameter_unknown", "x")
+
+    monkeypatch.setattr(stripe_billing, "request", refused)
+    assert checkout(client, status=500)["detail"] == "The payment service refused this request"
+
+
 def test_signing_in_is_needed(shop):
     client, _, _ = shop
     for path, body in (("checkout", {"product_id": "starter", "request_id": str(uuid4())}),
@@ -723,6 +733,8 @@ def test_the_portal_keeps_one_configuration_up_to_date(shop, monkeypatch):
     assert len(stripe.portal) == 1
     update = stripe.portal[0]["features"]["subscription_update"]
     assert update["billing_cycle_anchor"] == "now" and update["proration_behavior"] == "always_invoice"
+    # Stripe refuses restrictions on subscription updates in the portal (parameter_unknown).
+    assert "restrictions" not in update
     # Another process finds it.
     monkeypatch.setattr(stripe_billing, "portal_configuration", None)
     portal(client)

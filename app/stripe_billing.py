@@ -299,7 +299,6 @@ def portal_features() -> dict:
             # Without it an upgrade shortly before the renewal would give a
             # whole period's minutes for a fraction of its price.
             "billing_cycle_anchor": "now",
-            "restrictions": {"on_open_invoices": "block"},
             "schedule_at_period_end": {
                 "conditions": [{"type": "decreasing_item_amount"}, {"type": "shortening_interval"}]
             },

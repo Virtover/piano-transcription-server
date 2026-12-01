@@ -81,8 +81,12 @@ def asked(call: Callable[[], Answer]) -> Answer:
             status_code=409, detail={"message": str(error), "error_code": error.code}
         ) from error
     except stripe_billing.StripeError as error:
-        logger.warning("A Stripe request failed: %s", error)
-        raise HTTPException(status_code=502, detail="Stripe could not be reached; try again later") from error
+        if error.network:
+            logger.warning("A Stripe request failed: %s", error)
+            raise HTTPException(status_code=502, detail="Stripe could not be reached; try again later") from error
+        # Stripe refused what this server asked: a fault here, not an outage.
+        logger.error("Stripe refused a request: %s (%s)", error, error.param or "-")
+        raise HTTPException(status_code=500, detail="The payment service refused this request") from error
 
 
 @router.post("/checkout")
