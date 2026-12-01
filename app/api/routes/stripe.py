@@ -80,6 +80,10 @@ def asked(call: Callable[[], Answer]) -> Answer:
         raise HTTPException(
             status_code=409, detail={"message": str(error), "error_code": error.code}
         ) from error
+    except stripe_billing.UnknownPlan as error:
+        # Paid, and given once the prices are read again; the app asks again.
+        logger.warning("%s", error)
+        raise HTTPException(status_code=503, detail="Try again in a minute", headers={"Retry-After": "60"}) from error
     except stripe_billing.StripeError as error:
         if error.network:
             logger.warning("A Stripe request failed: %s", error)

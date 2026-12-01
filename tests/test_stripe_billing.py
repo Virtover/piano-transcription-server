@@ -621,7 +621,7 @@ def test_a_paid_plan_that_cannot_be_named_is_tried_again(shop, monkeypatch):
     with billing._connect() as connection:
         connection.execute("DELETE FROM stripe_products")
     assert send(client, event).status_code == 503
-    status(client, made["session_id"], 502)
+    status(client, made["session_id"], 503)
 
     assert stripe_billing.sync_catalog(billing)
     assert send(client, event).status_code == 200
