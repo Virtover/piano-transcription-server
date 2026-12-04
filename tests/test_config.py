@@ -826,3 +826,15 @@ def test_processor_warnings(tmp_path):
     assert "lacks docker-compose.cpu.yml" in warnings("WORKER_PROCESSOR=cpu")[0]
     assert "names docker-compose.cpu.yml" in warnings("WORKER_PROCESSOR=gpu", *cpu_files)[0]
     assert "neither gpu nor cpu" in warnings("WORKER_PROCESSOR=tpu")[0]
+
+def test_an_unreadable_stripe_folder_is_named(tmp_path, monkeypatch):
+    secrets = tmp_path / "secrets"
+    (secrets / config.STRIPE_SECRETS).mkdir(parents=True)
+    real = config.os.access
+    monkeypatch.setattr(config.os, "access", lambda path, mode: False if str(path).endswith(config.STRIPE_SECRETS) else real(path, mode))
+
+    with pytest.raises(config.ConfigError) as error:
+        config.load_settings(None, str(secrets))
+
+    [problem] = error.value.problems
+    assert "secrets" in problem and "stripe cannot be read by the services" in problem and "chmod 755" in problem

@@ -1082,8 +1082,16 @@ def load_settings(env_file: "str | Sequence[str] | None" = ENV_FILES, secrets_di
         # file named like one of its settings, as secrets/database_url, with its
         # password, into DATABASE_URL, which check shows.
         secrets_folder = secrets if group is SecretSettings else None
-        if secrets_folder and (Path(secrets_folder) / STRIPE_SECRETS).is_dir():
-            secrets_folder = (secrets_folder, str(Path(secrets_folder) / STRIPE_SECRETS))
+        stripe_folder = Path(secrets_folder) / STRIPE_SECRETS if secrets_folder else None
+        if stripe_folder is not None and stripe_folder.is_dir():
+            if not os.access(stripe_folder, os.R_OK | os.X_OK):
+                # Named, rather than blamed on whichever secret is read first.
+                problems.append(
+                    f"The folder {stripe_folder} cannot be read by the services (user ID {os.getuid() if hasattr(os, 'getuid') else '?'}): "
+                    "give it the permissions of the other secrets, as chmod 755 secrets/stripe and chmod 644 secrets/stripe/*"
+                )
+                continue
+            secrets_folder = (secrets_folder, str(stripe_folder))
         try:
             groups[group_name] = group(_env_file=tuple(env_file_paths(env_file)) or None, _secrets_dir=secrets_folder,
                                        **values)
