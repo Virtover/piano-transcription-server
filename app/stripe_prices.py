@@ -12,6 +12,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import xml.etree.ElementTree as ElementTree
 from decimal import Decimal
 
@@ -28,6 +29,8 @@ ECB_RATES = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
 ECB_NAMESPACE = "{http://www.ecb.int/vocabulary/2002-08-01/eurofxref}"
 MAX_RATES_BYTES = 64 * 1024
 RATES_KEY = "stripe_reference_rates"
+# Currencies Stripe refused prices in, never asked for again.
+REFUSED_KEY = "stripe_refused_currencies"
 # The rates are published once a working day.
 REFRESH = 6 * 60 * 60
 # Stripe's currencies counted in whole units, and in thousandths.
@@ -95,10 +98,12 @@ def local_amount(amount: int, currency: str, target: str, rates: dict[str, Decim
     return int(rounded * (10 ** minor_digits(target))) - less
 
 
-def wanted_options(price: "stripe_billing.Price", rates: dict[str, Decimal]) -> dict[str, int]:
+def wanted_options(
+    price: "stripe_billing.Price", rates: dict[str, Decimal], refused: frozenset = frozenset(),
+) -> dict[str, int]:
     options = {}
     for target in settings.stripe.currencies:
-        if target == price.currency:
+        if target == price.currency or target in refused:
             continue
         amount = local_amount(price.amount, price.currency, target, rates)
         if amount is not None and amount > 0:
@@ -124,19 +129,23 @@ def refresh_prices(billing: Billing) -> int:
     if not catalog.packs and not catalog.plans:
         return 0
     found = rates(billing)
+    refused = set(json.loads(billing.get_state(REFUSED_KEY) or "[]"))
     made = 0
     for price in (*catalog.packs.values(), *catalog.plans.values()):
-        wanted = wanted_options(price, found)
+        wanted = wanted_options(price, found, frozenset(refused))
         if not wanted or not drifted(price.options, wanted):
             continue
-        new_price(price, wanted)
+        before = set(refused)
+        new_price(price, wanted, refused)
+        if refused != before:
+            billing.set_state(REFUSED_KEY, json.dumps(sorted(refused)))
         made += 1
     if made:
         stripe_billing.sync_catalog(billing)
     return made
 
 
-def new_price(price: "stripe_billing.Price", options: dict[str, int]) -> None:
+def new_price(price: "stripe_billing.Price", options: dict[str, int], refused_set: set | None = None) -> None:
     """A copy of the price with these local amounts, which takes its lookup key."""
     parameters = {
         "product": price.stripe_product,
@@ -152,6 +161,21 @@ def new_price(price: "stripe_billing.Price", options: dict[str, int]) -> None:
     }
     if price.interval:
         parameters["recurring"] = {"interval": price.interval, "interval_count": price.interval_count}
-    digest = hashlib.sha256(json.dumps(parameters, sort_keys=True).encode()).hexdigest()[:24]
-    stripe_billing.request("POST", "/v1/prices", parameters, idempotency_key=f"price-{price.id}-{digest}")
-    logger.info("Stripe: new local prices for %s (%s)", price.product_id, ", ".join(sorted(options)))
+    while True:
+        digest = hashlib.sha256(json.dumps(parameters, sort_keys=True).encode()).hexdigest()[:24]
+        try:
+            stripe_billing.request("POST", "/v1/prices", parameters, idempotency_key=f"price-{price.id}-{digest}")
+            break
+        except stripe_billing.StripeError as error:
+            # A currency Stripe does not sell in costs only that currency.
+            refused = re.fullmatch(r"currency_options\[([a-z]{3})\].*", error.param or "")
+            if refused is None or refused.group(1) not in parameters["currency_options"]:
+                raise
+            logger.warning("Stripe refuses prices in %s; leaving it out", refused.group(1).upper())
+            del parameters["currency_options"][refused.group(1)]
+            if refused_set is not None:
+                refused_set.add(refused.group(1))
+            if not parameters["currency_options"]:
+                return
+    logger.info("Stripe: new local prices for %s (%s)", price.product_id,
+                ", ".join(sorted(parameters["currency_options"])))

@@ -1064,6 +1064,24 @@ def test_local_prices_are_made_once_and_again_after_a_drift(shop, monkeypatch):
     assert stripe_prices.refresh_prices(billing) == 4
 
 
+def test_a_currency_stripe_refuses_is_left_out(shop, monkeypatch):
+    _, billing, stripe = shop
+    monkeypatch.setattr(stripe_prices, "read_rates", lambda: RATES)
+    real = FakeStripe.answer
+
+    def refusing(self, method, path, params):
+        if method == "POST" and path == "prices" and "jpy" in params["currency_options"]:
+            raise stripe_billing.StripeError("Stripe answered HTTP 400", 400, "invalid", "currency_options[jpy][unit_amount]")
+        return real(self, method, path, params)
+
+    monkeypatch.setattr(FakeStripe, "answer", refusing)
+    assert stripe_prices.refresh_prices(billing) == 4
+    assert "jpy" not in stripe_billing.catalog().packs["starter"].options
+    assert "eur" in stripe_billing.catalog().packs["starter"].options
+    # Remembered: the next run makes no new prices for it.
+    assert stripe_prices.refresh_prices(billing) == 0
+
+
 def test_without_rates_the_last_ones_are_used(shop, monkeypatch):
     _, billing, _ = shop
     monkeypatch.setattr(stripe_prices, "read_rates", lambda: RATES)

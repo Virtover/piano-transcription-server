@@ -537,8 +537,12 @@ class StripeSettings(BaseSettings):
     # Currencies prices are also sold in, made from the main price with the
     # European Central Bank's rates (app/stripe_prices.py). Empty: only the
     # main price's.
+    # By default every currency the European Central Bank publishes a rate
+    # for, but the yuan: Managed Payments does not sell to China.
     currencies: list[str] = Field(default_factory=lambda: [
-        "eur", "usd", "gbp", "chf", "czk", "sek", "nok", "dkk", "ron", "huf", "cad", "aud", "jpy",
+        "eur", "usd", "gbp", "chf", "czk", "sek", "nok", "dkk", "ron", "huf", "isk",
+        "cad", "aud", "nzd", "jpy", "krw", "hkd", "sgd", "myr", "php", "thb", "idr",
+        "inr", "ils", "try", "brl", "mxn", "zar",
     ])
     # How far, in percent, the rates may move a local price before a new one
     # replaces it.
