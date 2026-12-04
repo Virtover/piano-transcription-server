@@ -141,8 +141,6 @@ def _billing_problems(config: Settings, role: str) -> list[str]:
 
 def _stripe_problems(config: Settings, role: str) -> list[str]:
     problems = []
-    if not config.auth.client_ids:
-        problems.append("GOOGLE_OAUTH_CLIENT_IDS is required when stripe is in BILLING_PROVIDERS")
     for name, prefixes, what in (
         ("stripe_api_key", ("rk_test_", "rk_live_", "sk_test_", "sk_live_"), "an API key of Stripe"),
         ("stripe_webhook_secret", ("whsec_",), "a webhook signing secret of Stripe"),
@@ -284,10 +282,10 @@ FEATURES: tuple[Feature, ...] = (
         docs="docs/stripe-billing.md",
         how="add stripe to BILLING_PROVIDERS",
         list_entry=("BILLING_PROVIDERS", "stripe", lambda config: list(config.billing.providers)),
-        settings=("STRIPE_RETURN_URL", "STRIPE_MANAGED_PAYMENTS", "STRIPE_SYNC_INTERVAL", "STRIPE_PAYMENT_GRACE",
+        settings=("STRIPE_RETURN_URL", "GOOGLE_OAUTH_CLIENT_IDS", "STRIPE_MANAGED_PAYMENTS", "STRIPE_SYNC_INTERVAL", "STRIPE_PAYMENT_GRACE",
                   "STRIPE_CURRENCIES", "STRIPE_PRICE_DRIFT"),
-        required=("STRIPE_RETURN_URL",),
-        shares=("GOOGLE_OAUTH_CLIENT_IDS", "BILLING_PRODUCTS", "BILLING_SUBSCRIPTIONS", "FREE_MINUTES",
+        required=("STRIPE_RETURN_URL", "GOOGLE_OAUTH_CLIENT_IDS"),
+        shares=("BILLING_PRODUCTS", "BILLING_SUBSCRIPTIONS", "FREE_MINUTES",
                 "FREE_MINUTES_INTERVAL", "WELCOME_MINUTES", "BILLING_UNLIMITED_HEAVY_USE_MINUTES",
                 "BILLING_UNLIMITED_HEAVY_USE_JOBS"),
         secrets=(

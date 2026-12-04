@@ -2,6 +2,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -326,6 +327,27 @@ def test_a_file_secret_is_copied(server, tmp_path_factory):
     copied = server[0] / "secrets" / "google_play_service_account.json"
     assert json.loads(copied.read_text(encoding="utf-8")) == {"type": "service_account"}
     assert json.loads(env(server).get("BILLING_PROVIDERS")) == ["google_play"]
+
+
+def test_stripe_is_set_up_beside_google_play_with_readable_secrets(server):
+    file = env(server)
+    file.set("BILLING_PROVIDERS", '["google_play"]')
+    file.save()
+    setup, script = make(server, answers=["", "https://example.com/api/billing/stripe/return",
+                                          '["id.apps.googleusercontent.com"]'] + [""] * 10,
+                         hidden=["rk_test_example", "whsec_example"])
+
+    setup.set_up("stripe")
+
+    secrets = server[0] / "secrets" / "stripe"
+    assert (secrets / "stripe_api_key").read_text(encoding="utf-8") == "rk_test_example"
+    assert (secrets / "stripe_webhook_secret").read_text(encoding="utf-8") == "whsec_example"
+    if os.name != "nt":
+        # The services run as another user: the folder and files must stay readable.
+        assert (secrets.stat().st_mode & 0o005) == 0o005
+        assert ((secrets / "stripe_api_key").stat().st_mode & 0o004) == 0o004
+    assert json.loads(env(server).get("BILLING_PROVIDERS")) == ["google_play", "stripe"]
+    assert env(server).get("STRIPE_RETURN_URL") == "https://example.com/api/billing/stripe/return"
 
 
 def test_an_excluded_feature_is_turned_off_first(server):
