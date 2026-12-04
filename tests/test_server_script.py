@@ -625,13 +625,15 @@ def hub_stack(tmp_path, published=""):
 
     def run(command, **options):
         calls.append(command)
-        return SimpleNamespace(returncode=0, stdout=published)
+        return SimpleNamespace(returncode=0, stdout=published, stderr="")
 
     return server.ComposeStack([], run=run, root=tmp_path), calls
 
 
-def test_a_hub_port_another_program_holds_stops_the_start_before_anything_changes(tmp_path, capsys):
+def test_a_hub_port_another_program_holds_stops_the_start_before_anything_changes(tmp_path, capsys, monkeypatch):
     stack, calls = hub_stack(tmp_path)
+    # Never the real port: the start must find it held whatever runs on this machine.
+    monkeypatch.setattr(server, "port_in_use", lambda address, port: port == 8333)
 
     assert server.held_hub_ports(stack, probe=lambda address, port: port == 8333) == [8333]
     assert server.start(SimpleNamespace(), stack, None) == 1

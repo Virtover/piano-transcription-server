@@ -583,8 +583,9 @@ def stripe_sections(config) -> list[Section]:
             Requirement(
                 "API key",
                 "a restricted key saved as secrets/stripe/stripe_api_key that may write customers, checkout "
-                "sessions, subscriptions, subscription schedules, prices, and the customer portal, and read products, "
-                "invoices, invoice payments, payment intents, charges, disputes, and events",
+                "sessions, subscriptions (which covers their schedules), prices, and the customer portal, and read "
+                "invoices (which covers invoice payments), payment intents, charges, disputes, and events; nothing "
+                "else",
                 "Everything the server does, and no more: it can neither refund nor pay out. It writes prices for "
                 "the local ones of STRIPE_CURRENCIES.",
                 True,

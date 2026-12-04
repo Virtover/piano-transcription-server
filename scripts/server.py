@@ -779,7 +779,7 @@ def port_in_use(address: str, port: int) -> bool:
     return False
 
 
-def held_hub_ports(stack: Stack, probe=port_in_use) -> list[int]:
+def held_hub_ports(stack: Stack, probe=None) -> list[int]:
     """The hub's published ports (docker-compose.hub.yml) another program
     holds. Docker Desktop then fails the start halfway, after it stopped
     the old containers; this is asked before anything changes."""
@@ -790,6 +790,7 @@ def held_hub_ports(stack: Stack, probe=port_in_use) -> list[int]:
     result = stack.docker(stack.compose() + ["ps", "--format", "{{.Ports}}"], capture_output=True, text=True,
                           encoding="utf-8", errors="replace")
     own = result.stdout or "" if result.returncode == 0 else ""
+    probe = probe or port_in_use
     return [port for port in NODES.HUB_PORTS if f":{port}->" not in own and probe(address, port)]
 
 
@@ -809,7 +810,7 @@ def kind_load_balancers(stack: Stack) -> list[str]:
     return [name for name in (result.stdout or "").split() if name.startswith(KIND_LOAD_BALANCER)]
 
 
-def hub_ports_free(stack: Stack, probe=port_in_use) -> bool:
+def hub_ports_free(stack: Stack, probe=None) -> bool:
     held = held_hub_ports(stack, probe)
     orphans = kind_load_balancers(stack) if held else []
     if orphans:
