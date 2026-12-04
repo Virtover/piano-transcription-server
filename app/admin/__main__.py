@@ -165,6 +165,10 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument("--translation", action="append", nargs="+", metavar="TEXT",
                          help="LANGUAGE TITLE BODY [LINK_LABEL], for example pl \"Tytuł\" \"Treść\"; repeat for more languages")
     command.add_argument("--platform", action="append", help="only apps on this platform, such as android; repeat for more")
+    command.add_argument("--billing", action="append", choices=announcements.BILLING_PROVIDERS,
+                         help="only builds that bill through this; repeat for more. Apps that do not say are google_play")
+    command.add_argument("--updates", action="append", choices=announcements.UPDATE_SOURCES,
+                         help="only builds that update from this; repeat for more. Apps that do not say are google_play")
     command.add_argument("--min-version", type=int, help="only apps of this version code and later")
     command.add_argument("--max-version", type=int, help="only apps of this version code and earlier")
     command.add_argument("--start", metavar="DURATION", help="start after this time, for example 2h; now if left out")

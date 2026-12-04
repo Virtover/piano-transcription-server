@@ -1074,6 +1074,24 @@ def test_an_announcement_is_published_from_the_page_and_reaches_the_apps(writabl
     assert client.get("/api/announcements?ended=true", headers=signed_in()).json()[0]["state"] == "ended"
 
 
+def test_an_announcement_for_some_builds_is_published_from_the_page(writable, api_context):
+    client, _, billing = writable
+    api = api_context[0]
+    from app.api.routes import announcements as announcement_routes
+
+    planned = act(client, "announce.add", announcement_args(billing=["stripe"], updates=["github"])).json()
+    assert planned["plan"]["audience"] == "android, billing by Stripe, updates from GitHub, versions 41 and earlier"
+    assert apply(client, planned).status_code == 200
+    [listed] = client.get("/api/announcements", headers=signed_in()).json()
+    assert listed["billing"] == ["stripe"] and listed["updates"] == ["github"]
+
+    announcement_routes.cache.clear()
+    params = {"platform": "android", "app_version": 40}
+    assert api.get("/api/announcements", params=params).json()["announcements"] == []
+    announcement_routes.cache.clear()
+    assert len(api.get("/api/announcements", params={**params, "billing": "stripe", "updates": "github"}).json()["announcements"]) == 1
+
+
 def test_an_announcement_replaced_meanwhile_needs_a_new_review(writable):
     client, _, billing = writable
     apply(client, act(client, "announce.add", announcement_args()).json())
@@ -1094,6 +1112,8 @@ def test_an_announcement_replaced_meanwhile_needs_a_new_review(writable):
         ({"texts": {"en": {"title": "<script>", "body": "‮"}}}, "control or invisible"),
         ({"texts": "Update"}, "texts must be an object"),
         ({"max_version": "41"}, "whole number"),
+        ({"billing": "stripe"}, "billing, and updates lists"),
+        ({"updates": ["fdroid"]}, "not one of updates"),
         ({"dismissible": "no"}, "dismissible"),
         ({"id": "../etc"}, "lowercase"),
     ],

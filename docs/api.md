@@ -275,8 +275,10 @@ curl "https://<server>/api/announcements?platform=android&app_version=41&lang=pl
 | `platform` | The app's platform, such as `android` or `ios`. |
 | `app_version` | The app's version code, a whole number, such as Android's `versionCode`. |
 | `lang` | The user's language, such as `pl` or `pt-BR`. Each text falls back to its base language (`pt`), then to English; `language` says which one was given. |
+| `billing` | How this build sells minutes and plans: `google_play` or `stripe`. Left out, `google_play`. |
+| `updates` | Where this build gets its updates: `google_play` or `github`. Left out, `google_play`. |
 
-All three are optional, but an app should send all of them: an announcement for some platforms or versions is given only to apps that say theirs. No sign-in is needed, so a signed-out app gets them too; a [server password](setup.md#-password-protection), when set, is needed as for every request.
+All are optional, but an app should send all of them: an announcement for some platforms or versions is given only to apps that say theirs. An app that leaves out `billing` or `updates` is taken for a Google Play build, as every app released before them was; any other value is refused with `422`. No sign-in is needed, so a signed-out app gets them too; a [server password](setup.md#-password-protection), when set, is needed as for every request.
 
 | Field | Meaning |
 | --- | --- |

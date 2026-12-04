@@ -77,6 +77,8 @@ async def list_announcements(
     platform: str | None = Query(None, pattern=f"^{announcements.PLATFORM_PATTERN.pattern}$", description="android, ios, or web"),
     app_version: int | None = Query(None, ge=0, le=announcements.MAX_VERSION, description="the app's version code"),
     lang: str | None = Query(None, max_length=35, description="the user's language, such as pl or pt-BR"),
+    billing: Literal[announcements.BILLING_PROVIDERS] | None = Query(None, description="how the build sells minutes; google_play if left out"),
+    updates: Literal[announcements.UPDATE_SOURCES] | None = Query(None, description="where the build gets updates; google_play if left out"),
 ) -> AnnouncementsResponse:
     try:
         items = await run_in_threadpool(cache.get)
@@ -87,4 +89,4 @@ async def list_announcements(
             detail="Announcements cannot be read at the moment",
             headers={"Retry-After": str(RETRY_SECONDS)},
         ) from None
-    return AnnouncementsResponse(announcements=announcements.visible(items, platform, app_version, lang, now=cache.now()))
+    return AnnouncementsResponse(announcements=announcements.visible(items, platform, app_version, lang, now=cache.now(), billing=billing, updates=updates))
