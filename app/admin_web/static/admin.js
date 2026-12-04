@@ -1587,7 +1587,7 @@ function checkGroup(label, options, chosen = []) {
     return { value, box, node: el("label", { class: "pw-check" }, box, text) };
   });
   return {
-    node: el("div", { class: "pw-field", role: "group", "aria-label": label },
+    node: el("div", { class: "pw-field check-field", role: "group", "aria-label": label },
       el("span", { class: "pw-label", text: label }),
       el("div", { class: "check-row" }, boxes.map((entry) => entry.node)),
       el("span", { class: "pw-hint", text: "None checked: every build" })),
@@ -1724,7 +1724,7 @@ function composer(form = {}, replacing = false) {
   const id = input({ maxlength: "64", placeholder: "Made from the title", value: form.id || "", disabled: replacing });
   const link = input({ maxlength: "500", placeholder: "An https link", value: form.link || "" });
   const linkLabel = input({ maxlength: "60", placeholder: "Open", value: form.linkLabel || "" });
-  const platforms = input({ maxlength: "200", placeholder: "Every platform, or e.g. android, ios", value: form.platforms || "" });
+  const platforms = input({ maxlength: "200", placeholder: "All platforms, e.g. android", value: form.platforms || "" });
   const minVersion = input({ type: "number", min: "0", step: "1", inputmode: "numeric", placeholder: "Any", value: form.minVersion || "", class: "pw-input no-spin" });
   const maxVersion = input({ type: "number", min: "0", step: "1", inputmode: "numeric", placeholder: "Any", value: form.maxVersion || "", class: "pw-input no-spin" });
   const billing = checkGroup("Billing", BILLING, form.billing || []);
@@ -1766,11 +1766,11 @@ function composer(form = {}, replacing = false) {
   const body = markupEditor({ value: form.body || "", rows: 9, label: "Text", onInput: changed });
   for (const text of form.translations || []) translations.append(translationRow(rows, text, changed));
 
-  append(linkPart.body, [el("div", { class: "filters" }, field("Address", link), field("Button text", linkLabel))]);
+  append(linkPart.body, [el("div", { class: "filters duo" }, field("Address", link), field("Button text", linkLabel))]);
   append(audiencePart.body, [
-    el("div", { class: "filters" }, field("Platforms", platforms), field("Lowest version code", minVersion), field("Highest version code", maxVersion)),
-    el("div", { class: "filters" }, billing.node, updates.node),
-    el("div", { class: "filters" }, field("Starts", starts), field("Lasts", lasts), field("Users can hide it", dismissible)),
+    el("div", { class: "filters trio lead" }, field("Platforms", platforms), field("Lowest version code", minVersion), field("Highest version code", maxVersion)),
+    el("div", { class: "filters duo" }, billing.node, updates.node),
+    el("div", { class: "filters trio" }, field("Starts", starts), field("Lasts", lasts), field("Users can hide it", dismissible)),
     field("ID", id, "Apps remember what users hid by it. Left empty, it is made from the title, with a number added if that is taken"),
   ]);
   append(languagePart.body, [

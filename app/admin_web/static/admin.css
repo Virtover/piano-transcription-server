@@ -477,6 +477,14 @@ kbd { font-family: var(--mono); font-size: 0.75rem; padding: 1px 6px; border: 1p
 .toolbar { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 12px; align-items: end; margin-bottom: 18px; }
 .filters .pw-field { margin-bottom: 0; }
+/* Form rows of a set width: no field left alone on a row of its own. */
+.filters.duo { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.filters.trio { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+/* A group of checkboxes: its hint at the foot, level with its neighbour's. */
+.filters.duo:has(.check-field) { align-items: stretch; }
+.check-field { display: flex; flex-direction: column; }
+.check-field .pw-hint { margin-top: auto; padding-top: 5px; }
+.check-row .pw-check { min-width: 0; }
 .search { position: relative; display: block; }
 .search svg { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; color: var(--muted); pointer-events: none; }
 .search .pw-input { padding-left: 38px; }
@@ -741,9 +749,17 @@ pre.code { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mo
   .modal-foot .btn, .modal-foot .qbtn { flex: 1 1 auto; }
   .modal-foot .pw-check, .modal-foot .countdown { flex-basis: 100%; }
   .delta { font-size: 1.2rem; }
-
   .toast-wrap { left: 12px; right: 12px; bottom: 12px; align-items: stretch; }
   .toast { max-width: none; }
+}
+
+/* Forms in one column on a phone; a row led by a wide field keeps the two after it side by side. */
+@media (max-width: 560px) {
+  .filters, .filters.duo, .filters.trio { grid-template-columns: minmax(0, 1fr); }
+  .filters.lead { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .filters.lead > :first-child { grid-column: 1 / -1; }
+  .check-row { gap: 0 20px; }
+  .check-row .pw-check { min-height: 40px; }
 }
 
 /* Fingers need bigger targets than a pointer. */
@@ -752,6 +768,7 @@ pre.code { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mo
   .adm-foot-btn { min-height: 36px; }
   .modal-close { width: 40px; height: 40px; }
   .pw-check input { width: 20px; height: 20px; }
+  .check-row .pw-check { min-height: 40px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
