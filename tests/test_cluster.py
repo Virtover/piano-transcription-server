@@ -30,7 +30,7 @@ def fresh_caches():
 @pytest.fixture
 def worker(api_context):
     _, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 10}
     billing.credit_purchase("user", "starter", "token", "order")
     return settings, billing

@@ -325,7 +325,7 @@ def test_a_file_secret_is_copied(server, tmp_path_factory):
 
     copied = server[0] / "secrets" / "google_play_service_account.json"
     assert json.loads(copied.read_text(encoding="utf-8")) == {"type": "service_account"}
-    assert env(server).get("BILLING_PROVIDER") == "google_play"
+    assert json.loads(env(server).get("BILLING_PROVIDERS")) == ["google_play"]
 
 
 def test_an_excluded_feature_is_turned_off_first(server):
@@ -891,7 +891,7 @@ def test_the_menu_says_what_it_did_not_understand(server):
 
 
 def test_a_feature_that_is_on_can_be_left_from_the_menu(server):
-    setup, script = make(server, answers=["10", "", ""])
+    setup, script = make(server, answers=["11", "", ""])
 
     assert setup.menu() == 0
     assert "Ensemble transcriptions is on." in script.text

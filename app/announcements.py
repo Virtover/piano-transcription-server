@@ -42,6 +42,15 @@ LABEL_LENGTH = 60
 URL_LENGTH = 500
 MAX_LANGUAGES = 20
 MAX_PLATFORMS = 10
+# Which builds of the app are meant: how a build sells minutes and plans, and
+# where it gets its updates. An app that does not say is a Google Play build
+# for each, as every app released before the server asked was.
+BILLING_PROVIDERS = ("google_play", "stripe")
+UPDATE_SOURCES = ("google_play", "github")
+DEFAULT_BUILD = "google_play"
+# Kept in a row only when not empty, so a server of an earlier version, which
+# knows no such field, still reads every announcement meant for all builds.
+BUILD_FIELDS = {"billing": BILLING_PROVIDERS, "updates": UPDATE_SOURCES}
 # Announcements an app may be shown at once, and that may exist in all,
 # ended ones included; ended ones can be replaced under the same ID.
 MAX_ACTIVE = 10
@@ -346,7 +355,8 @@ def check(data: dict) -> dict:
     fields are refused, so a misspelt one is not silently ignored."""
     if not isinstance(data, dict):
         raise InvalidAnnouncement("An announcement must be an object")
-    known = {"id", "severity", "texts", "link_url", "dismissible", "platforms", "min_version", "max_version", "starts_at", "ends_at"}
+    known = {"id", "severity", "texts", "link_url", "dismissible", "platforms", "billing", "updates",
+             "min_version", "max_version", "starts_at", "ends_at"}
     unknown = sorted(set(data) - known)
     if unknown:
         raise InvalidAnnouncement(f"Unknown fields: {', '.join(unknown)}")
@@ -383,6 +393,15 @@ def check(data: dict) -> dict:
     for platform in platforms:
         if not isinstance(platform, str) or not PLATFORM_PATTERN.fullmatch(platform):
             raise InvalidAnnouncement(f"{platform!r} is not a platform name such as android or ios")
+    builds = {}
+    for field, allowed in BUILD_FIELDS.items():
+        values = data.get(field) or []
+        if not isinstance(values, list):
+            raise InvalidAnnouncement(f"{field} must be a list of {', '.join(allowed)}")
+        for value in values:
+            if value not in allowed:
+                raise InvalidAnnouncement(f"{value!r} is not one of {field}: {', '.join(allowed)}")
+        builds[field] = sorted(set(values))
     min_version = _version(data.get("min_version"), "The lowest app version")
     max_version = _version(data.get("max_version"), "The highest app version")
     if min_version is not None and max_version is not None and min_version > max_version:
@@ -403,6 +422,7 @@ def check(data: dict) -> dict:
         "link_url": link_url,
         "dismissible": dismissible,
         "platforms": sorted(set(platforms)),
+        **builds,
         "min_version": min_version,
         "max_version": max_version,
         "starts_at": starts_at,
@@ -415,7 +435,10 @@ def check(data: dict) -> dict:
 def to_row(announcement: dict) -> dict:
     """The database columns of a checked announcement. What apps are shown is
     kept as one JSON value; the times, for queries, also as columns."""
-    content = {key: value for key, value in announcement.items() if key not in ("id", "starts_at", "ends_at")}
+    content = {
+        key: value for key, value in announcement.items()
+        if key not in ("id", "starts_at", "ends_at") and not (key in BUILD_FIELDS and not value)
+    }
     return {
         "id": announcement["id"],
         "content": json.dumps(content, sort_keys=True, ensure_ascii=False),
@@ -461,12 +484,23 @@ def state(announcement: dict, now: float) -> str:
 
 # --- What an app is shown ---------------------------------------------------------------
 
-def matches(announcement: dict, platform: str | None, app_version: int | None) -> bool:
+def matches(
+    announcement: dict,
+    platform: str | None,
+    app_version: int | None,
+    billing: str | None = None,
+    updates: str | None = None,
+) -> bool:
     """Whether an app on platform at app_version is meant. An app that does
     not say its platform or version gets only announcements for every
     platform or version: a takedown notice for old versions is not shown to
-    a client that may be new."""
+    a client that may be new. One that does not say its billing or update
+    source is a Google Play build (DEFAULT_BUILD)."""
     if announcement["platforms"] and platform not in announcement["platforms"]:
+        return False
+    if announcement["billing"] and (billing or DEFAULT_BUILD) not in announcement["billing"]:
+        return False
+    if announcement["updates"] and (updates or DEFAULT_BUILD) not in announcement["updates"]:
         return False
     if announcement["min_version"] is not None and (app_version is None or app_version < announcement["min_version"]):
         return False
@@ -516,11 +550,13 @@ def visible(
     app_version: int | None,
     language: str | None,
     now: float | None = None,
+    billing: str | None = None,
+    updates: str | None = None,
 ) -> list[dict]:
     """What an app is shown: active and meant for it, most severe first,
     then the newest, at most MAX_ACTIVE."""
     now = time.time() if now is None else now
-    shown = [item for item in announcements if is_active(item, now) and matches(item, platform, app_version)]
+    shown = [item for item in announcements if is_active(item, now) and matches(item, platform, app_version, billing, updates)]
     shown.sort(key=lambda item: (-SEVERITY_ORDER[item["severity"]], -item["starts_at"], item["id"]))
     return [for_app(item, language) for item in shown[:MAX_ACTIVE]]
 

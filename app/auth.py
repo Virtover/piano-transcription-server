@@ -43,11 +43,17 @@ _google_checks = threading.BoundedSemaphore(GOOGLE_CHECKS)
 SERVER_PASSWORD_HEADER = "X-Server-Password"
 # Probes from Docker and scripts/server.py, which do not know the password.
 # /metrics checks a token of its own.
+# Stripe's webhooks, which are signed, and the page it sends a buyer's browser
+# back to, which holds nothing: neither can send the password.
+STRIPE_WEBHOOK_PATH = "/api/billing/stripe/webhook"
 PASSWORD_FREE_PATHS = {"/health", "/ready", "/metrics"}
+STRIPE_PATHS = {STRIPE_WEBHOOK_PATH, "/api/billing/stripe/return"}
 
 
 def server_password_required(path: str) -> bool:
-    return settings.secrets.server_password is not None and path not in PASSWORD_FREE_PATHS
+    if settings.secrets.server_password is None or path in PASSWORD_FREE_PATHS:
+        return False
+    return not (settings.billing.stripe and path in STRIPE_PATHS)
 
 
 def _basic_auth_password(authorization: str | None) -> str | None:
@@ -234,7 +240,7 @@ def _fetch_token_info(token: str, allowed_client_ids: set[str]) -> dict[str, Any
 def current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ) -> AuthenticatedUser | None:
-    if settings.billing.provider == "none":
+    if not settings.billing.enabled:
         return None
 
     if credentials is None or credentials.scheme.lower() != "bearer":

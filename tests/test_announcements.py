@@ -89,6 +89,10 @@ def test_only_critical_ones_cannot_be_dismissed_by_default(severity, dismissible
         ({"max_version": True}, "whole number"),
         ({"starts_at": 100, "ends_at": 100}, "after the start"),
         ({"platforms": ["Android"]}, "platform name"),
+        ({"billing": ["paypal"]}, "not one of billing"),
+        ({"billing": "stripe"}, "billing must be a list"),
+        ({"updates": ["Google_Play"]}, "not one of updates"),
+        ({"updates": [None]}, "not one of updates"),
         ({"dismissible": "no"}, "true or false"),
         ({"colour": "red"}, "Unknown fields: colour"),
     ],
@@ -122,6 +126,37 @@ def test_versions_and_platforms_choose_the_apps():
     assert not announcements.matches(old_android, "android", None)
     assert announcements.matches(item(), None, None)
     assert not announcements.matches(item(min_version=10), "android", 9)
+
+
+def test_billing_and_update_source_choose_the_builds():
+    stripe = item(billing=["stripe", "stripe"])
+    github = item(updates=["github"])
+    both = item(billing=["google_play", "stripe"], updates=["google_play"])
+
+    assert stripe["billing"] == ["stripe"] and stripe["updates"] == []
+    assert announcements.matches(stripe, "android", 1, billing="stripe")
+    assert not announcements.matches(stripe, "android", 1, billing="google_play")
+    # An app that does not say is a Google Play build.
+    assert not announcements.matches(stripe, "android", 1)
+    assert not announcements.matches(github, "android", 1)
+    assert announcements.matches(github, "android", 1, updates="github")
+    assert announcements.matches(both, None, None) and announcements.matches(both, None, None, "stripe", "google_play")
+    assert not announcements.matches(both, None, None, updates="github")
+    assert announcements.matches(item(), None, None, "stripe", "github")
+
+
+def test_build_targets_round_trip_and_older_rows_and_servers_still_read_them():
+    targeted = item(billing=["stripe"], updates=["github"])
+    assert announcements.from_row(announcements.to_row(targeted))["billing"] == ["stripe"]
+    assert announcements.from_row(announcements.to_row(targeted))["updates"] == ["github"]
+
+    # For every build, the row has no such fields: a server of an earlier
+    # version, which refuses unknown fields, still shows it after a rollback.
+    row = announcements.to_row(item())
+    assert '"billing"' not in row["content"] and '"updates"' not in row["content"]
+    # Rows written before these fields existed load as for every build.
+    loaded = announcements.from_row(row)
+    assert loaded["billing"] == [] and loaded["updates"] == []
 
 
 def test_the_language_falls_back_to_its_base_then_english():
@@ -206,9 +241,9 @@ def test_with_nothing_read_yet_the_cache_says_it_is_unavailable():
 
 # --- The endpoint -------------------------------------------------------------------------
 
-def publish(billing, actor="chris", **changes):
+def publish(database, /, actor="chris", **changes):
     announcement = item(**changes)
-    billing.save_announcement(announcements.to_row(announcement), actor, "test", None, replace=False, max_stored=announcements.MAX_STORED)
+    database.save_announcement(announcements.to_row(announcement), actor, "test", None, replace=False, max_stored=announcements.MAX_STORED)
     return announcement
 
 
@@ -240,7 +275,23 @@ def test_nothing_announced_is_an_empty_list_and_never_cached_by_others(api_conte
     assert response.headers["cache-control"] == "no-store"
 
 
-@pytest.mark.parametrize("parameters", [{"platform": "Android!"}, {"app_version": -1}, {"app_version": "x"}, {"lang": "x" * 36}])
+def test_apps_say_their_billing_and_update_source(api_context):
+    client, _, database = api_context
+    publish(database, id="stripe-news", billing=["stripe"])
+    publish(database, id="github-news", updates=["github"])
+    publish(database, id="play-only", billing=["google_play"], updates=["google_play"])
+
+    def ids(**parameters):
+        return sorted(entry["id"] for entry in fetch(client, **parameters).json()["announcements"])
+
+    assert ids() == ["play-only"]
+    assert ids(billing="google_play", updates="google_play") == ["play-only"]
+    assert ids(billing="stripe") == ["stripe-news"]
+    assert ids(billing="stripe", updates="github") == ["github-news", "stripe-news"]
+
+
+@pytest.mark.parametrize("parameters", [{"platform": "Android!"}, {"app_version": -1}, {"app_version": "x"}, {"lang": "x" * 36},
+                                        {"billing": "paypal"}, {"updates": "fdroid"}, {"billing": ""}])
 def test_odd_parameters_are_refused(api_context, parameters):
     client, _, _ = api_context
 
@@ -320,6 +371,23 @@ def test_publishing_asks_first_and_is_audited(api_context, capsys, monkeypatch):
     row = audit_rows(billing)[-1]
     assert (row["action"], row["target"], row["reason"]) == ("announce.add", "play-takedown", "store takedown")
     assert "critical" in row["detail"]
+
+
+def test_the_command_chooses_builds_and_lists_them(api_context, capsys):
+    client, _, _ = api_context
+
+    code, output = admin(capsys, "announce", "add", "stripe-plans", "--title", "Plans", "--body", "New plans",
+                         "--billing", "stripe", "--updates", "github", "--updates", "google_play", "--yes")
+    assert code == 0, output
+    assert "billing by Stripe" in output and "updates from GitHub or Google Play" in output
+    assert [entry["id"] for entry in fetch(client, billing="stripe", updates="github").json()["announcements"]] == ["stripe-plans"]
+    assert fetch(client).json()["announcements"] == []
+
+    code, output = admin(capsys, "announce")
+    assert "every platform, billing by Stripe, updates from GitHub or Google Play, every version" in output
+    with pytest.raises(SystemExit):
+        admin(capsys, "announce", "add", "x", "--title", "x", "--body", "x", "--billing", "paypal", "--yes")
+    assert "invalid choice" in capsys.readouterr().err
 
 
 def test_saying_no_or_a_dry_run_changes_nothing(api_context, capsys, monkeypatch):

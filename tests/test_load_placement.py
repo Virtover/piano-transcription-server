@@ -14,7 +14,7 @@ from app.worker import load, places, tasks
 @pytest.fixture
 def placing(api_context, monkeypatch):
     _, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 10}
     billing.credit_purchase("user", "starter", "token", "order")
     billing.reserve("user", "job", 2)

@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 
 SECRETS_DIR = "/run/secrets"
 # Unknown variables with these prefixes are reported as possible typos.
-CHECKED_PREFIXES = ("WORKER_", "BILLING_", "DATABASE_", "JOB_", "OUTSOURCE_", "STORAGE_", "RUNPOD_", "GOOGLE_PLAY_", "CLOUDFLARE_", "OFFSITE_", "ERROR_REPORT_")
+CHECKED_PREFIXES = ("WORKER_", "BILLING_", "STRIPE_", "DATABASE_", "JOB_", "OUTSOURCE_", "STORAGE_", "RUNPOD_", "GOOGLE_PLAY_", "CLOUDFLARE_", "OFFSITE_", "ERROR_REPORT_")
 MIN_SERVER_PASSWORD_LENGTH = 12
 # Read from .env by Docker Compose itself (docker-compose.yml), not by the server.
 COMPOSE_VARIABLES = {"API_BIND_ADDRESS", "POSTGRES_DATA_LOCATION", "BILLING_DATA_GROUP", "WORKER_GPU_BUILD",
@@ -71,6 +71,9 @@ ADMIN_WEB_MODES = ("disabled", "read-only", "read-write")
 # missing mount source as a directory; an empty folder is harmless, a
 # directory where the token file should be is not.
 TUNNEL_TOKEN_FILE = "cloudflare/tunnel_token"
+# Secrets hidden from the workers, which decode untrusted media, are in this
+# folder of the secrets folder.
+STRIPE_SECRETS = "stripe"
 HOSTNAME_PATTERN = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 
 
@@ -437,7 +440,9 @@ class SubscriptionPlan(BaseModel):
 class BillingSettings(BaseSettings):
     model_config = _group_config("BILLING_")
 
-    provider: Literal["none", "google_play"] = "none"
+    # Where minutes are sold, as ["google_play", "stripe"]; empty: billing is
+    # off. Balances are shared: each app build sells through one of them.
+    providers: list[Literal["google_play", "stripe"]] = Field(default_factory=list)
     products: dict[str, int] = Field(default_factory=dict)
     # Subscription product ID -> plan. Levels follow the minutes, unlimited
     # highest; two plans may share neither a name nor minutes.
@@ -453,6 +458,25 @@ class BillingSettings(BaseSettings):
     # unlimited_heavy_use_jobs at a time and never on RunPod.
     unlimited_heavy_use_minutes: int = Field(default=600, ge=1)
     unlimited_heavy_use_jobs: int = Field(default=1, ge=1)
+
+    @field_validator("providers")
+    @classmethod
+    def _distinct_providers(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("lists a provider twice")
+        return value
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.providers)
+
+    @property
+    def google_play(self) -> bool:
+        return "google_play" in self.providers
+
+    @property
+    def stripe(self) -> bool:
+        return "stripe" in self.providers
 
     @model_validator(mode="after")
     def _distinct_plans(self) -> "BillingSettings":
@@ -497,6 +521,45 @@ class GooglePlaySettings(BaseSettings):
     service_account_file: str | None = None
 
 
+class StripeSettings(BaseSettings):
+    model_config = _group_config("STRIPE_")
+
+    # Stripe as merchant of record (Managed Payments): it handles VAT,
+    # disputes, and payment support. Without it, they are the seller's.
+    managed_payments: bool = True
+    # The page of this server Stripe sends the browser back to:
+    # https://<server>/api/billing/stripe/return
+    return_url: str | None = None
+    # How often missed webhooks are read from Stripe.
+    sync_interval: Duration = 5 * 60.0
+    # How long a plan stays while Stripe retries a failed renewal payment.
+    payment_grace: Duration = 3 * 24 * 60 * 60.0
+    # Currencies prices are also sold in, made from the main price with the
+    # European Central Bank's rates (app/stripe_prices.py). Empty: only the
+    # main price's.
+    currencies: list[str] = Field(default_factory=lambda: [
+        "eur", "usd", "gbp", "chf", "czk", "sek", "nok", "dkk", "ron", "huf", "cad", "aud", "jpy",
+    ])
+    # How far, in percent, the rates may move a local price before a new one
+    # replaces it.
+    price_drift: float = Field(default=5.0, gt=0, le=50)
+
+    @field_validator("currencies")
+    @classmethod
+    def _currency_codes(cls, value: list[str]) -> list[str]:
+        codes = [code.strip().lower() for code in value]
+        if any(not re.fullmatch(r"[a-z]{3}", code) for code in codes) or len(set(codes)) != len(codes):
+            raise ValueError("must be distinct three-letter currency codes, as [\"eur\", \"usd\"]")
+        return codes
+
+    @field_validator("return_url")
+    @classmethod
+    def _https(cls, value: str | None) -> str | None:
+        if value is not None and not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?/[^\s?#]*", value):
+            raise ValueError("must be an https address without a query, as https://example.com/api/billing/stripe/return")
+        return value
+
+
 class SecretSettings(BaseSettings):
     """Secrets, read only from files in SECRETS_DIR, never from the
     environment or .env. The file name is the setting name."""
@@ -519,6 +582,9 @@ class SecretSettings(BaseSettings):
     cluster_storage_secret_key: SecretStr | None = None
     offsite_backup_access_key: SecretStr | None = None
     offsite_backup_secret_key: SecretStr | None = None
+    # In the folder secrets/stripe, which the workers never see.
+    stripe_api_key: SecretStr | None = None
+    stripe_webhook_secret: SecretStr | None = None
     # Optional. When present, every request except /health and /ready needs it.
     server_password: SecretStr | None = None
     database_url: SecretStr | None = None
@@ -725,6 +791,7 @@ GROUPS: dict[str, type[BaseSettings]] = {
     "database": DatabaseSettings,
     "billing": BillingSettings,
     "google_play": GooglePlaySettings,
+    "stripe": StripeSettings,
     "outsource": OutsourceSettings,
     "storage": StorageSettings,
     "runpod": RunPodSettings,
@@ -748,6 +815,7 @@ class Settings:
     database: DatabaseSettings
     billing: BillingSettings
     google_play: GooglePlaySettings
+    stripe: StripeSettings
     outsource: OutsourceSettings
     storage: StorageSettings
     runpod: RunPodSettings
@@ -800,7 +868,12 @@ def _seconds_or_duration(value: str) -> str:
 @dataclass(frozen=True)
 class Alias:
     new_name: str
-    convert: Callable[[str], str]
+    convert: Callable[[str], Any]
+
+
+def _provider_list(text: str) -> list[str]:
+    """BILLING_PROVIDER named one provider, or none."""
+    return [] if text.strip() in ("", "none") else [text.strip()]
 
 
 # Old variable name -> replacement. Each old name logs one warning at startup.
@@ -819,6 +892,8 @@ ALIASES: dict[str, Alias] = {
     "OUTSOURCE_STORAGE_ENDPOINT": Alias("STORAGE_ENDPOINT", str),
     "OUTSOURCE_STORAGE_BUCKET": Alias("STORAGE_BUCKET", str),
     "OUTSOURCE_STORAGE_REGION": Alias("STORAGE_REGION", str),
+    # Several providers at once.
+    "BILLING_PROVIDER": Alias("BILLING_PROVIDERS", _provider_list),
     # The database is every server's, with or without billing.
     "FREE_MINUTES_PERIOD": Alias("FREE_MINUTES_INTERVAL", str),
     "BILLING_DATABASE_URL": Alias("DATABASE_URL", str),
@@ -1007,6 +1082,8 @@ def load_settings(env_file: "str | Sequence[str] | None" = ENV_FILES, secrets_di
         # file named like one of its settings, as secrets/database_url, with its
         # password, into DATABASE_URL, which check shows.
         secrets_folder = secrets if group is SecretSettings else None
+        if secrets_folder and (Path(secrets_folder) / STRIPE_SECRETS).is_dir():
+            secrets_folder = (secrets_folder, str(Path(secrets_folder) / STRIPE_SECRETS))
         try:
             groups[group_name] = group(_env_file=tuple(env_file_paths(env_file)) or None, _secrets_dir=secrets_folder,
                                        **values)
@@ -1201,7 +1278,7 @@ def configuration_warnings(config: "Settings", environment: dict[str, str]) -> l
             "sslmode=verify-full and sslrootcert=<the provider's CA file> to the URL in secrets/database_url."
         )
     if tunnel_enabled(config):
-        if config.secrets.server_password is None and config.billing.provider == "none":
+        if config.secrets.server_password is None and not config.billing.enabled:
             warnings.append(
                 "The Cloudflare Tunnel makes the server reachable from the internet, and it has neither a "
                 "password nor sign-in: anyone who finds the address can use it. See \"Password protection\" "

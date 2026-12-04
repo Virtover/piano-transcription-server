@@ -840,7 +840,7 @@ async function openUser(who) {
         { label: "Note", render: (row) => row.note || "–" },
       ], account.balance_changes, { empty: "No changes recorded" })),
       iconCard("backup", "green", "Purchases", "Without purchase tokens", table([
-        { label: "Product", key: "product_id" }, { label: "Order", render: (row) => el("span", { class: "mono", text: row.order_id || "–" }) },
+        { label: "Product", key: "product_id" }, { label: "Provider", render: (row) => (row.provider === "stripe" ? "Stripe" : "Google Play") }, { label: "Order", render: (row) => el("span", { class: "mono", text: row.order_id || "–" }) },
         { label: "Minutes", num: true, render: (row) => fmt(row.minutes) },
         { label: "Voided", render: (row) => (row.voided_at ? badge(when(row.voided_at), "bad") : "–") },
       ], account.purchases, { empty: "No purchases" }))),
@@ -1559,12 +1559,40 @@ const STATE_KIND = { active: "good", scheduled: "info", ended: "quiet", invalid:
 const STARTS = [["", "now"], ["1h", "in 1 hour"], ["6h", "in 6 hours"], ["1d", "in 1 day"], ["7d", "in 7 days"]];
 const LASTS = [["", "until ended"], ["1d", "1 day"], ["7d", "7 days"], ["30d", "30 days"], ["90d", "90 days"]];
 
+// How a build bills and where it updates from; apps that do not say are
+// Google Play builds. Like audience() in app/admin/announce.py.
+const BILLING = [["google_play", "Google Play"], ["stripe", "Stripe"]];
+const UPDATES = [["google_play", "Google Play"], ["github", "GitHub"]];
+const BUILD_NAMES = { google_play: "Google Play", stripe: "Stripe", github: "GitHub" };
+
+function buildsText(billing, updates) {
+  return [
+    billing && billing.length ? `billing by ${billing.map((name) => BUILD_NAMES[name] || name).join(" or ")}` : null,
+    updates && updates.length ? `updates from ${updates.map((name) => BUILD_NAMES[name] || name).join(" or ")}` : null,
+  ].filter(Boolean);
+}
+
 function audienceText(item) {
   const platforms = item.platforms && item.platforms.length ? item.platforms.join(", ") : "every platform";
   const low = item.min_version, high = item.max_version;
   const versions = low !== null && high !== null ? `versions ${low} to ${high}`
     : low !== null ? `versions ${low} and later` : high !== null ? `versions ${high} and earlier` : "every version";
-  return `${platforms}, ${versions}`;
+  return [platforms, ...buildsText(item.billing, item.updates), versions].join(", ");
+}
+
+// Checkboxes, one per option; none checked means every build.
+function checkGroup(label, options, chosen = []) {
+  const boxes = options.map(([value, text]) => {
+    const box = el("input", { type: "checkbox", value, checked: chosen.includes(value) });
+    return { value, box, node: el("label", { class: "pw-check" }, box, text) };
+  });
+  return {
+    node: el("div", { class: "pw-field", role: "group", "aria-label": label },
+      el("span", { class: "pw-label", text: label }),
+      el("div", { class: "check-row" }, boxes.map((entry) => entry.node)),
+      el("span", { class: "pw-hint", text: "None checked: every build" })),
+    values: () => boxes.filter((entry) => entry.box.checked).map((entry) => entry.value),
+  };
 }
 
 function windowText(item) {
@@ -1606,7 +1634,8 @@ function announcementRow(item) {
   const english = item.texts.en;
   const blocks = parseMarkup(english.body);
   const others = Object.keys(item.texts).filter((language) => language !== "en");
-  const everyone = !item.platforms.length && item.min_version === null && item.max_version === null;
+  const everyone = !item.platforms.length && !(item.billing || []).length && !(item.updates || []).length
+    && item.min_version === null && item.max_version === null;
   const tags = [
     everyone ? "everyone" : audienceText(item),
     untilText(item),
@@ -1676,7 +1705,7 @@ function formOf(item) {
   const english = item.texts.en;
   return {
     id: item.id, severity: item.severity, title: english.title, body: english.body, link: item.link_url || "",
-    linkLabel: english.link_label || "", platforms: item.platforms.join(", "),
+    linkLabel: english.link_label || "", platforms: item.platforms.join(", "), billing: item.billing || [], updates: item.updates || [],
     minVersion: item.min_version === null ? "" : String(item.min_version), maxVersion: item.max_version === null ? "" : String(item.max_version),
     dismissible: item.dismissible ? "yes" : "no",
     translations: Object.entries(item.texts).filter(([language]) => language !== "en").map(([language, text]) => ({ language, ...text })),
@@ -1698,6 +1727,8 @@ function composer(form = {}, replacing = false) {
   const platforms = input({ maxlength: "200", placeholder: "Every platform, or e.g. android, ios", value: form.platforms || "" });
   const minVersion = input({ type: "number", min: "0", step: "1", inputmode: "numeric", placeholder: "Any", value: form.minVersion || "", class: "pw-input no-spin" });
   const maxVersion = input({ type: "number", min: "0", step: "1", inputmode: "numeric", placeholder: "Any", value: form.maxVersion || "", class: "pw-input no-spin" });
+  const billing = checkGroup("Billing", BILLING, form.billing || []);
+  const updates = checkGroup("Updates", UPDATES, form.updates || []);
   const starts = select(STARTS, form.starts || "");
   const lasts = select(LASTS, form.lasts || "");
   const dismissible = select([["", "Yes, unless critical"], ["yes", "Yes"], ["no", "No"]], form.dismissible || "");
@@ -1708,18 +1739,20 @@ function composer(form = {}, replacing = false) {
   let saveTimer = null;
   const snapshot = () => ({
     id: id.value, severity, title: title.value, body: body.value, link: link.value, linkLabel: linkLabel.value,
-    platforms: platforms.value, minVersion: minVersion.value, maxVersion: maxVersion.value, dismissible: dismissible.value,
+    platforms: platforms.value, billing: billing.values(), updates: updates.values(),
+    minVersion: minVersion.value, maxVersion: maxVersion.value, dismissible: dismissible.value,
     starts: starts.value, lasts: lasts.value, translations: rows.map((read) => read()), replacing, savedAt: Date.now(),
   });
 
   const linkPart = section("Link button", Boolean(form.link));
-  const audiencePart = section("Who and when", Boolean(form.platforms || form.minVersion || form.maxVersion));
+  const audiencePart = section("Who and when", Boolean(form.platforms || form.minVersion || form.maxVersion
+    || (form.billing && form.billing.length) || (form.updates && form.updates.length)));
   const languagePart = section("Other languages", Boolean(form.translations && form.translations.length));
   const summarize = () => {
     linkPart.summarize(link.value.trim() ? `${linkLabel.value.trim() || "Open"} → ${link.value.trim()}` : "none");
     const versions = minVersion.value && maxVersion.value ? `versions ${minVersion.value}–${maxVersion.value}`
       : minVersion.value ? `versions ${minVersion.value}+` : maxVersion.value ? `versions up to ${maxVersion.value}` : "";
-    const who = [platforms.value.trim(), versions].filter(Boolean).join(", ") || "everyone";
+    const who = [platforms.value.trim(), ...buildsText(billing.values(), updates.values()), versions].filter(Boolean).join(", ") || "everyone";
     const hide = dismissible.value === "no" || (dismissible.value === "" && severity === "critical") ? "cannot be hidden" : "can be hidden";
     audiencePart.summarize(`${who} · ${starts.selectedOptions[0].text}, ${lasts.selectedOptions[0].text} · ${hide}`);
     languagePart.summarize(rows.length ? rows.map((read) => read().language || "?").join(", ") : "English only");
@@ -1736,6 +1769,7 @@ function composer(form = {}, replacing = false) {
   append(linkPart.body, [el("div", { class: "filters" }, field("Address", link), field("Button text", linkLabel))]);
   append(audiencePart.body, [
     el("div", { class: "filters" }, field("Platforms", platforms), field("Lowest version code", minVersion), field("Highest version code", maxVersion)),
+    el("div", { class: "filters" }, billing.node, updates.node),
     el("div", { class: "filters" }, field("Starts", starts), field("Lasts", lasts), field("Users can hide it", dismissible)),
     field("ID", id, "Apps remember what users hid by it. Left empty, it is made from the title, with a number added if that is taken"),
   ]);
@@ -1794,6 +1828,8 @@ function composer(form = {}, replacing = false) {
         texts,
         link_url: link.value.trim() || null,
         platforms: platforms.value.split(",").map((name) => name.trim().toLowerCase()).filter(Boolean),
+        billing: billing.values(),
+        updates: updates.values(),
         min_version: number(minVersion),
         max_version: number(maxVersion),
         start: starts.value || null,

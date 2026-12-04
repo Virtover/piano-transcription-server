@@ -151,7 +151,7 @@ def test_provider_backups_need_a_managed_database(default_settings):
 
 
 def test_each_role_checks_only_its_features(default_settings):
-    default_settings.billing.provider = "google_play"
+    default_settings.billing.providers = ["google_play"]
 
     assert validate_settings(default_settings, "worker") == []
     assert validate_settings(default_settings, "api")
@@ -180,7 +180,7 @@ def test_settings_of_a_feature_that_is_off_are_pointed_out(default_settings):
 
 
 def test_a_switch_set_to_off_is_not_unused(default_settings):
-    assert unused_settings_warnings(default_settings, {"OUTSOURCE_PROVIDER": "none", "BILLING_PROVIDER": "none"}) == []
+    assert unused_settings_warnings(default_settings, {"OUTSOURCE_PROVIDER": "none", "BILLING_PROVIDERS": "[]"}) == []
 
 
 def test_object_storage_that_nothing_uses_is_pointed_out(default_settings):

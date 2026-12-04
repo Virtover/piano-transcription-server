@@ -52,10 +52,10 @@ def test_invalid_auto_integer_names_the_variable(tmp_path, value):
 
 def test_errors_are_collected_across_groups(tmp_path):
     with pytest.raises(ConfigError) as error:
-        load(tmp_path, "WORKER_GPU_RESERVE_GIB=-1\nCLEANUP_INTERVAL=often\nBILLING_PROVIDER=stripe\nFREE_MINUTES=x\n")
+        load(tmp_path, "WORKER_GPU_RESERVE_GIB=-1\nCLEANUP_INTERVAL=often\nBILLING_PROVIDERS=[\"paypal\"]\nFREE_MINUTES=x\n")
 
     names = sorted(problem.split(":")[0] for problem in error.value.problems)
-    assert names == ["BILLING_PROVIDER", "CLEANUP_INTERVAL", "FREE_MINUTES", "WORKER_GPU_RESERVE_GIB"]
+    assert names == ["BILLING_PROVIDERS", "CLEANUP_INTERVAL", "FREE_MINUTES", "WORKER_GPU_RESERVE_GIB"]
 
 
 @pytest.mark.parametrize(
@@ -247,6 +247,7 @@ def test_current_production_style_env_still_loads(tmp_path, caplog):
     assert settings.billing.free_minutes_period == "30d"
     assert validate_settings(settings, "api") == []
     assert {record.getMessage().split(" ")[0] for record in caplog.records} == {
+        "BILLING_PROVIDER",
         "CLEANUP_INTERVAL_SECONDS",
         "WORKER_BATCH_TIMEOUT_SECONDS",
         "GOOGLE_PLAY_SERVICE_ACCOUNT_FILE",
@@ -370,7 +371,7 @@ def test_api_startup_fails_on_invalid_configuration(api_context):
     from app import main
 
     _, settings, _ = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
 
     with pytest.raises(ConfigError, match="GOOGLE_PLAY_PACKAGE_NAME"):
         main.sync_billing_catalog()
@@ -685,9 +686,9 @@ def test_deprecated_database_names_keep_working(tmp_path, caplog):
 
 
 def test_billing_settings_keep_their_names(tmp_path):
-    settings = load(tmp_path, "BILLING_PROVIDER=google_play\n")
+    settings = load(tmp_path, 'BILLING_PROVIDERS=["google_play"]\n')
 
-    assert settings.billing.provider == "google_play"
+    assert settings.billing.providers == ["google_play"]
 
 
 def test_old_and_new_storage_secret_files_together_are_an_error(tmp_path):

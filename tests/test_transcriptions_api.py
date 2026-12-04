@@ -38,7 +38,7 @@ def test_transcription_lifecycle_and_invalid_jobs(api_context):
 
 def test_transcription_validation_and_insufficient_balance(api_context):
     client, settings, _ = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.free_minutes = 1
     settings.billing.free_minutes_period = "1d"
 
@@ -64,7 +64,7 @@ def test_transcription_validation_and_insufficient_balance(api_context):
 
 def test_concurrent_transcriptions_cannot_over_reserve_balance(api_context):
     client, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 3}
     settings.billing.free_minutes = 0
     billing.credit_purchase("racer", "starter", "unique-token", "order-1")
@@ -88,7 +88,7 @@ def test_concurrent_transcriptions_cannot_over_reserve_balance(api_context):
 
 def test_billed_job_is_only_visible_to_authenticated_owner(api_context):
     client, settings, _ = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.free_minutes = 5
     settings.billing.free_minutes_period = "1d"
 
@@ -210,7 +210,7 @@ def test_submissions_are_rejected_until_startup_finishes(api_context):
 
 def test_unavailable_worker_releases_reservation(api_context, monkeypatch):
     client, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 5}
     billing.credit_purchase("user", "starter", "token", "order")
 
@@ -231,7 +231,7 @@ def test_unavailable_worker_releases_reservation(api_context, monkeypatch):
 
 def test_billed_cancellation_charges_partial_cost(api_context):
     client, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 10}
     billing.credit_purchase("user", "starter", "token", "order")
     headers = {"Authorization": "Bearer user"}
@@ -255,7 +255,7 @@ def test_billed_cancellation_charges_partial_cost(api_context):
 
 def test_billed_job_actions_are_hidden_from_other_users(api_context):
     client, settings, _ = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.free_minutes = 5
     settings.billing.free_minutes_period = "1d"
     job_id = create_job(client, {"Authorization": "Bearer owner"})

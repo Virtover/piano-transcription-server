@@ -70,7 +70,7 @@ def account(who: str) -> dict:
         "subscriptions": [
             dict(row)
             for row in billing.read(
-                "SELECT product_id, state, expires_at, auto_renewing, latest_order_id, replaced_by, revoked_at "
+                "SELECT product_id, provider, state, expires_at, auto_renewing, latest_order_id, replaced_by, revoked_at "
                 "FROM subscriptions WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
                 (user_id, RECENT),
             )
@@ -79,7 +79,7 @@ def account(who: str) -> dict:
         "purchases": [
             dict(row)
             for row in billing.read(
-                "SELECT product_id, order_id, minutes, voided_at FROM purchases WHERE user_id = ? "
+                "SELECT product_id, provider, order_id, minutes, taken_minutes, voided_at FROM purchases WHERE user_id = ? "
                 "ORDER BY voided_at NULLS FIRST, order_id DESC",
                 (user_id,),
             )
@@ -106,7 +106,7 @@ def find(text: str, limit: int = FOUND) -> list[dict]:
     """Accounts whose email address or user ID contains text, for when only
     part of it is known."""
     if not billing_enabled():
-        raise AdminError("Billing is off (BILLING_PROVIDER=none), so there are no user accounts")
+        raise AdminError("Billing is off (BILLING_PROVIDERS=[]), so there are no user accounts")
     text = text.strip().lower()
     if len(text) < SEARCH_LENGTH:
         raise AdminError(f"Give at least {SEARCH_LENGTH} characters to search for")
@@ -254,7 +254,8 @@ def run_show(args) -> None:
         renews = "renews" if subscription["auto_renewing"] else "ends"
         print(
             f"  subscription: {subscription['name']} ({per_period} a period), {renews} "
-            f"{when(subscription['period_ends_at'])}, Google Play state {subscription['state'] or '-'}"
+            f"{when(subscription['period_ends_at'])}, "
+            f"{'Stripe' if subscription['provider'] == 'stripe' else 'Google Play'} state {subscription['state'] or '-'}"
         )
         if data["unlimited"]:
             heavy = "heavy use in the last 24 hours: one job at a time, never outsourced" if data["unlimited_heavy_use"] else "normal use"
@@ -273,8 +274,8 @@ def run_show(args) -> None:
     if purchases:
         print(
             table(
-                ["Product", "Order", "Minutes", "Voided"],
-                [[row["product_id"], row["order_id"], row["minutes"], when(row["voided_at"])] for row in purchases],
+                ["Product", "Provider", "Order", "Minutes", "Voided"],
+                [[row["product_id"], row["provider"], row["order_id"], row["minutes"], when(row["voided_at"])] for row in purchases],
             )
         )
 

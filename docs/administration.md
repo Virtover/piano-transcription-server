@@ -175,6 +175,7 @@ On Windows PowerShell, put the command on one line, or end each line with a back
 * **`add`** shows the announcement as apps will get it, and asks first. Titles are plain text; a body may use the [formatting](#formatting) below. English is required: apps in other languages fall back to it. `--translation LANGUAGE TITLE BODY [LINK_LABEL]` adds a language, and can be repeated. On the command line, `\n` in a body starts a new line.
   * `--severity`: `info` (the default), `warning`, or `critical`. Critical ones cannot be dismissed unless you add `--dismissible`; other ones can unless you add `--not-dismissible`.
   * `--platform` (repeatable), `--min-version`, and `--max-version` choose the apps, by the version code they send. Apps that do not send theirs never get an announcement limited to some.
+  * `--billing google_play|stripe` and `--updates google_play|github` (each repeatable) choose builds by how they bill and where they get updates. Left out, every build is meant. Apps that do not say are taken for Google Play builds. An announcement limited this way is not shown by a server of an earlier version, after a rollback; one for every build is.
   * `--link` must be `https`, on the standard port, without a user name or password.
   * `--start 2h` starts it later; `--for 30d` ends it on its own that long after it starts. Without `--for`, it lasts until ended.
   * The ID is a short name in lowercase letters, digits, and hyphens. Left out, it is made from the title, with `-2`, `-3`, ... added if that is taken, ended announcements included, so a title can be used again. An ID in use needs `--replace`, which overwrites that announcement. Apps remember dismissals by ID, so users who hid it do not see the new text: to show a change to everyone, use a new ID and end the old one.
@@ -197,7 +198,7 @@ A mark without its pair is shown as typed. Apps get the text already parsed (see
 
 ### Writing announcements on the page
 
-In read-write mode, **Announcements → New announcement** opens the editor: the text on the left, and on the right a preview as apps will lay it out. The review step then shows the server's own result, which is what is published, and its ID; **Back to editing**, in both steps, returns to the form as you left it. The list shows each announcement as a row, with who sees it and until when; click one for its whole text and details.
+In read-write mode, **Announcements → New announcement** opens the editor: the text on the left, and on the right a preview as apps will lay it out. The review step then shows the server's own result, which is what is published, and its ID; **Back to editing**, in both steps, returns to the form as you left it. The list shows each announcement as a row, with who sees it and until when; click one for its whole text and details. Under **Who and when**, the **Billing** and **Updates** checkboxes choose builds as `--billing` and `--updates` do; none checked means every build.
 
 | Keys (⌘ on a Mac) | Does |
 | --- | --- |

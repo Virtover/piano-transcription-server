@@ -72,6 +72,8 @@ def build(
     lasts: float | None = None,
     dismissible: bool | None = None,
     now: float | None = None,
+    billing: list[str] | None = None,
+    updates: list[str] | None = None,
 ) -> dict:
     """A checked announcement, or AdminError. starts_in and lasts are
     seconds: when it starts, from now, and how long it lasts from then."""
@@ -84,6 +86,8 @@ def build(
             "texts": texts,
             "link_url": link_url,
             "platforms": platforms or [],
+            "billing": billing or [],
+            "updates": updates or [],
             "min_version": min_version,
             "max_version": max_version,
             "starts_at": starts_at,
@@ -94,9 +98,17 @@ def build(
         raise AdminError(str(error)) from None
 
 
+BUILD_NAMES = {"google_play": "Google Play", "stripe": "Stripe", "github": "GitHub"}
+
+
 def audience(item: dict) -> str:
     """Who sees it, in words."""
     parts = [", ".join(item["platforms"]) if item["platforms"] else "every platform"]
+    # Said only when chosen: most announcements are for every build.
+    if item.get("billing"):
+        parts.append("billing by " + " or ".join(BUILD_NAMES[name] for name in item["billing"]))
+    if item.get("updates"):
+        parts.append("updates from " + " or ".join(BUILD_NAMES[name] for name in item["updates"]))
     low, high = item["min_version"], item["max_version"]
     if low is not None and high is not None:
         parts.append(f"versions {low} to {high}")
@@ -266,6 +278,8 @@ def run_add(args) -> None:
         starts_in,
         lasts,
         args.dismissible,
+        billing=args.billing,
+        updates=args.updates,
     )
     plan = add_plan(item, args.replace)
     if not args.json:

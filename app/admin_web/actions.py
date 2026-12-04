@@ -130,8 +130,10 @@ def _announcement(args: dict) -> dict:
     that the plan confirmed is the one applied."""
     texts = args.get("texts")
     platforms = args.get("platforms") or []
-    if not isinstance(texts, dict) or not isinstance(platforms, list):
-        raise AdminError("texts must be an object, and platforms a list")
+    billing = args.get("billing") or []
+    updates = args.get("updates") or []
+    if not isinstance(texts, dict) or not all(isinstance(value, list) for value in (platforms, billing, updates)):
+        raise AdminError("texts must be an object, and platforms, billing, and updates lists")
     dismissible = args.get("dismissible")
     if dismissible not in (None, True, False):
         raise AdminError("dismissible must be true, false, or left out")
@@ -156,6 +158,8 @@ def _announcement(args: dict) -> dict:
         parse_duration(start, "start") if start else None,
         _duration(args),
         dismissible,
+        billing=billing,
+        updates=updates,
     )
     return {"announcement": item, "replace": args.get("replace") is True}
 

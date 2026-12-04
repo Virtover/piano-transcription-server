@@ -22,7 +22,7 @@ def auth(token):
 @pytest.fixture
 def billed(api_context):
     client, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 30}
     billing.credit_purchase("user", "starter", "secret-token", "GPA.1", "user@example.com")
     return client, settings, billing
@@ -382,7 +382,7 @@ def test_unknown_user_and_billing_off(billed, capsys):
     code, output = admin(capsys, "user", "nobody@example.com")
     assert code == 1 and "No user with the email address or ID nobody@example.com" in output
 
-    settings.billing.provider = "none"
+    settings.billing.providers = []
     code, output = admin(capsys, "user", "user@example.com")
     assert code == 1 and "Billing is off" in output
 
@@ -544,7 +544,7 @@ def test_billing_report_estimates_remote_cost(billed, capsys):
 
 def test_billing_report_with_billing_off(billed, capsys):
     _, settings, _ = billed
-    settings.billing.provider = "none"
+    settings.billing.providers = []
 
     code, output = admin(capsys, "billing")
 
@@ -617,7 +617,7 @@ def test_limits_per_user(billed, capsys):
     admin(capsys, "limits", "per-user", "default")
     assert controls.per_user_job_limit(tasks.redis) == settings.limits.max_active_jobs_per_user
 
-    settings.billing.provider = "none"
+    settings.billing.providers = []
     code, output = admin(capsys, "limits", "per-user", "2")
     assert code == 1 and "only with billing on" in output
 
@@ -687,7 +687,8 @@ def test_read_functions_return_plain_data(billed, monkeypatch):
         assert json.loads(json.dumps(result)) == result
     assert results[1][0]["job_id"] == job_id
     assert results[2]["record"]["error"] == "RuntimeError: download failed"
-    assert results[3]["purchases"] == [{"product_id": "starter", "order_id": "GPA.1", "minutes": 30, "voided_at": None}]
+    assert results[3]["purchases"] == [{"product_id": "starter", "provider": "google_play", "order_id": "GPA.1", "minutes": 30,
+                                        "taken_minutes": 0, "voided_at": None}]
     assert results[4]["minutes"]["total"]["purchase"] == 30
     assert results[5]["blocked"] == [{"user_id": "user", "email": "user@example.com", "reason": "spam", "expires_in": None}]
 
@@ -1167,14 +1168,14 @@ def test_status_says_when_ensembles_are_on_without_a_worker(ensembling, capsys):
 
 # --- job time on PostgreSQL ---------------------------------------------------------
 
-@pytest.mark.parametrize("provider", ["none", "google_play"])
-def test_job_time_reads_the_decimal_sums_of_postgresql(billed, monkeypatch, provider):
+@pytest.mark.parametrize("providers", [[], ["google_play"]])
+def test_job_time_reads_the_decimal_sums_of_postgresql(billed, monkeypatch, providers):
     from decimal import Decimal
 
     from app.admin import report
 
     _, settings, billing = billed
-    settings.billing.provider = provider
+    settings.billing.providers = providers
     rows = [
         {"period": "2026-11-01", "backend": "local", "jobs": 2, "seconds": Decimal("120")},
         {"period": "2026-11-01", "backend": "remote", "jobs": 1, "seconds": Decimal("1800")},
@@ -1186,7 +1187,7 @@ def test_job_time_reads_the_decimal_sums_of_postgresql(billed, monkeypatch, prov
     result = report.billing_report(per="day", remote_price_per_hour=2.0)
 
     jobs = result["jobs"]
-    assert result["billing"] is (provider != "none")
+    assert result["billing"] is bool(providers)
     assert [type(period["seconds"]) for period in jobs["periods"]] == [float, float, float]
     assert type(jobs["remote_seconds"]) is float and jobs["remote_seconds"] == 1800.0
     assert jobs["remote_cost"] == pytest.approx(1.0)

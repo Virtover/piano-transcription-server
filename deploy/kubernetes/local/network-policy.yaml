@@ -50,5 +50,5 @@ spec:
   policyTypes: [Egress]
   egress:
     - ports:
-        - port: 8333
+        - port: 18333
           protocol: TCP

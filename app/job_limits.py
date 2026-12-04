@@ -49,7 +49,7 @@ def acquire(
     limits = settings.limits
     if not _take(redis, ALL_JOBS_KEY, job_id, limits.max_active_jobs, job_key):
         raise TooManyJobs("The server is busy; try again when some transcriptions have finished")
-    if settings.billing.provider == "none" or not per_user:
+    if not settings.billing.enabled or not per_user:
         return
     # An administrator can change the per-user limit for a while.
     per_user = controls.per_user_job_limit(redis)

@@ -138,7 +138,7 @@ def play_error(status):
 
 @pytest.fixture
 def settings(default_settings):
-    default_settings.billing.provider = "google_play"
+    default_settings.billing.providers = ["google_play"]
     default_settings.billing.products = {"minutes_60": 60}
     default_settings.google_play.package_name = "com.example.app"
     return default_settings
@@ -423,7 +423,7 @@ def test_disabled_services_are_skipped(default_settings):
 
     # Outside Compose, Redis has no users; that is worth a warning, not a skip.
     assert [(result.name, result.status) for result in results][0] == ("Redis users", "warn")
-    assert [result.status for result in results[1:]] == ["skip", "skip", "skip", "skip", "skip"]
+    assert [result.status for result in results[1:]] == ["skip"] * 6
 
 
 def test_format_puts_hints_under_their_result():

@@ -520,7 +520,7 @@ def checkout(tmp_path):
 def test_new_installation_gets_env_and_password(checkout):
     created = server.prepare_files(checkout)
 
-    assert len(created) == 6
+    assert len(created) == 7
     assert (checkout / ".env").read_text(encoding="utf-8") == (checkout / ".env.example").read_text(encoding="utf-8")
     assert (checkout / "server.env").read_text(encoding="utf-8") == (
         (checkout / "server.env.example").read_text(encoding="utf-8")
@@ -541,6 +541,7 @@ def test_new_installation_gets_env_and_password(checkout):
     assert created[3] == "created random Redis passwords in secrets/redis: operator, app, admin-read-only, admin-read-write"
     assert created[4] == "created random admin web page passwords in secrets/admin-web: postgres-read-only, postgres-read-write"
     assert created[5] == "created the empty folder secrets/cloudflare, for a Cloudflare Tunnel's token"
+    assert created[6] == "created the empty folder secrets/stripe, for Stripe's keys"
 
 
 def test_an_update_gets_the_missing_redis_passwords(checkout):
@@ -556,6 +557,7 @@ def test_an_update_gets_the_missing_redis_passwords(checkout):
         "created random Redis passwords in secrets/redis: app, admin-read-only, admin-read-write",
         "created random admin web page passwords in secrets/admin-web: postgres-read-only, postgres-read-write",
         "created the empty folder secrets/cloudflare, for a Cloudflare Tunnel's token",
+        "created the empty folder secrets/stripe, for Stripe's keys",
     ]
     assert (checkout / "secrets" / "redis" / "operator").read_text(encoding="utf-8") == "kept"
     assert (checkout / "secrets" / "redis" / "app").is_file()
@@ -617,6 +619,50 @@ def test_without_legacy_gpu_the_env_file_decides():
     assert environment == {}
 
 
+def hub_stack(tmp_path, published=""):
+    (tmp_path / ".env").write_text("HUB_ADDRESS=100.64.0.1\n", encoding="utf-8")
+    calls = []
+
+    def run(command, **options):
+        calls.append(command)
+        return SimpleNamespace(returncode=0, stdout=published, stderr="")
+
+    return server.ComposeStack([], run=run, root=tmp_path), calls
+
+
+def test_a_hub_port_another_program_holds_stops_the_start_before_anything_changes(tmp_path, capsys, monkeypatch):
+    stack, calls = hub_stack(tmp_path)
+    # Never the real port: the start must find it held whatever runs on this machine.
+    monkeypatch.setattr(server, "port_in_use", lambda address, port: port == 8333)
+
+    assert server.held_hub_ports(stack, probe=lambda address, port: port == 8333) == [8333]
+    assert server.start(SimpleNamespace(), stack, None) == 1
+    out = capsys.readouterr().out
+    assert "port 8333" in out and "restart Docker Desktop" in out
+    assert not any("up" in command for command in calls)
+
+
+def test_a_load_balancer_kubernetes_left_is_named_with_the_command(tmp_path, capsys):
+    (tmp_path / ".env").write_text("HUB_ADDRESS=100.64.0.1\n", encoding="utf-8")
+
+    def run(command, **options):
+        named = "kindccm-ABC other " if "network" in command else ""
+        return SimpleNamespace(returncode=0, stdout=named)
+
+    stack = server.ComposeStack([], run=run, root=tmp_path)
+
+    assert server.hub_ports_free(stack, probe=lambda address, port: port == 8333) is False
+    assert "docker rm -f kindccm-ABC" in capsys.readouterr().out
+
+
+def test_the_hubs_own_ports_and_a_plain_server_pass(tmp_path):
+    stack, _ = hub_stack(tmp_path, "127.0.0.1:6379->6379/tcp\n127.0.0.1:8333->8333/tcp\n")
+    assert server.held_hub_ports(stack, probe=lambda address, port: True) == []
+
+    (tmp_path / ".env").write_text("API_BIND_ADDRESS=127.0.0.1\n", encoding="utf-8")
+    assert server.held_hub_ports(stack, probe=lambda address, port: True) == []
+
+
 def test_existing_files_are_never_changed(checkout):
     (checkout / ".env").write_text("API_BIND_ADDRESS=127.0.0.1\n", encoding="utf-8")
     (checkout / "server.env").write_text("MAX_ACTIVE_JOBS=5\n", encoding="utf-8")
@@ -624,6 +670,7 @@ def test_existing_files_are_never_changed(checkout):
     (checkout / "secrets" / "postgres_password").write_text("chosen", encoding="utf-8")
     (checkout / "secrets" / "admin-web").mkdir()
     (checkout / "secrets" / "cloudflare").mkdir()
+    (checkout / "secrets" / "stripe").mkdir()
     for name in server.REDIS_USERS:
         (checkout / "secrets" / "redis" / name).write_text("chosen", encoding="utf-8")
     for name in server.ADMIN_WEB_DATABASE_PASSWORDS:

@@ -97,9 +97,20 @@ spec:
       volumes:
         - name: data
           emptyDir: {}
+        # Stripe's keys are the API's alone: the workers' volume has none.
         - name: secrets
-          secret:
-            secretName: piano-secrets
+          projected:
+            sources:
+              - secret:
+                  name: piano-secrets
+              - secret:
+                  name: piano-stripe
+                  optional: true
+                  items:
+                    - key: stripe_api_key
+                      path: stripe/stripe_api_key
+                    - key: stripe_webhook_secret
+                      path: stripe/stripe_webhook_secret
         - name: redis
           secret:
             secretName: piano-redis

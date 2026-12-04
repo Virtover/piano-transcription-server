@@ -184,7 +184,7 @@ def test_cli_rejects_invalid_arguments(redis, monkeypatch, arguments):
 @pytest.fixture
 def api(api_context):
     client, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 10}
     billing.credit_purchase("user", "starter", "token", "order")
     routing.publish_heartbeat(tasks.redis, capacity=2, average_job_seconds=60)

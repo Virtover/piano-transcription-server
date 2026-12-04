@@ -473,6 +473,7 @@ kbd { font-family: var(--mono); font-size: 0.75rem; padding: 1px 6px; border: 1p
 .pw-hint { display: block; font-size: 0.8rem; color: var(--muted); margin-top: 5px; }
 .pw-check { display: flex; align-items: center; gap: 8px; font-size: 0.9rem; color: var(--text-secondary); cursor: pointer; }
 .pw-check input { accent-color: var(--accent-gold); width: 16px; height: 16px; }
+.check-row { display: flex; flex-wrap: wrap; gap: 6px 18px; min-height: 38px; align-items: center; }
 .toolbar { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 12px; align-items: end; margin-bottom: 18px; }
 .filters .pw-field { margin-bottom: 0; }

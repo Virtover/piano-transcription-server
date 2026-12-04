@@ -9,7 +9,7 @@ from app.billing import Billing, InsufficientMinutes, cancelled_cost, period_sec
 @pytest.fixture
 def billed(api_context):
     _, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 10}
     return settings, billing
 

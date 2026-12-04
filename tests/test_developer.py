@@ -12,7 +12,7 @@ def bearer(user):
 @pytest.fixture
 def billed(api_context):
     client, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.free_minutes = 3
     settings.billing.free_minutes_period = "30d"
     for user in ("dev", "regular"):

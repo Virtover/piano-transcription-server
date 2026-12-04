@@ -23,7 +23,7 @@ def headers(user="user", key=None):
 @pytest.fixture
 def billed(api_context, monkeypatch):
     client, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 25}
     billing.credit_purchase("user", "starter", "token", "order")
     sent = []

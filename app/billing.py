@@ -189,6 +189,25 @@ class Billing:
                     -- carries on from.
                     ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS next_product_id TEXT;
                     ALTER TABLE subscription_periods ADD COLUMN IF NOT EXISTS carried_from TEXT;
+                    -- Added with Stripe: where it was bought, and the minutes
+                    -- refunds and disputes have taken back so far.
+                    ALTER TABLE purchases ADD COLUMN IF NOT EXISTS provider TEXT NOT NULL DEFAULT 'google_play';
+                    ALTER TABLE purchases ADD COLUMN IF NOT EXISTS taken_minutes INTEGER NOT NULL DEFAULT 0;
+                    ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS provider TEXT NOT NULL DEFAULT 'google_play';
+                    CREATE INDEX IF NOT EXISTS purchases_order_index ON purchases (order_id);
+                    -- A user's Stripe customer. cancel_at: the account was
+                    -- deleted then, and what it has at Stripe must be
+                    -- cancelled; cancelled_at: that was done.
+                    CREATE TABLE IF NOT EXISTS stripe_customers (
+                        customer_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, created_at BIGINT NOT NULL,
+                        cancel_at BIGINT, cancelled_at BIGINT
+                    );
+                    CREATE INDEX IF NOT EXISTS stripe_customers_user_index ON stripe_customers (user_id);
+                    -- Which product or plan a Stripe product is: kept, so that
+                    -- one whose price was archived is still known at renewals.
+                    CREATE TABLE IF NOT EXISTS stripe_products (stripe_product TEXT PRIMARY KEY, product_id TEXT NOT NULL);
+                    -- Events handled, so that a repeat, by webhook or sync, does nothing.
+                    CREATE TABLE IF NOT EXISTS stripe_events (event_id TEXT PRIMARY KEY, at BIGINT NOT NULL);
                     INSERT INTO billing_state (key, value) VALUES ('minute_ledger_since', '{ledger_since}')
                     ON CONFLICT (key) DO NOTHING
                     ;
@@ -332,6 +351,16 @@ class Billing:
                 CREATE INDEX IF NOT EXISTS subscription_periods_subscription_index ON subscription_periods (subscription_id);
                 CREATE INDEX IF NOT EXISTS unlimited_usage_user_index ON unlimited_usage (user_id, at);
                 CREATE INDEX IF NOT EXISTS unlimited_usage_order_index ON unlimited_usage (order_id);
+                CREATE TABLE IF NOT EXISTS stripe_customers (
+                    customer_id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    cancel_at INTEGER,
+                    cancelled_at INTEGER
+                );
+                CREATE INDEX IF NOT EXISTS stripe_customers_user_index ON stripe_customers (user_id);
+                CREATE TABLE IF NOT EXISTS stripe_products (stripe_product TEXT PRIMARY KEY, product_id TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS stripe_events (event_id TEXT PRIMARY KEY, at INTEGER NOT NULL);
                 """
             )
             columns = {row[1] for row in connection.execute("PRAGMA table_info(users)")}
@@ -347,6 +376,11 @@ class Billing:
                 connection.execute("ALTER TABLE purchases ADD COLUMN order_id TEXT")
             if "voided_at" not in purchase_columns:
                 connection.execute("ALTER TABLE purchases ADD COLUMN voided_at INTEGER")
+            if "provider" not in purchase_columns:
+                connection.execute("ALTER TABLE purchases ADD COLUMN provider TEXT NOT NULL DEFAULT 'google_play'")
+            if "taken_minutes" not in purchase_columns:
+                connection.execute("ALTER TABLE purchases ADD COLUMN taken_minutes INTEGER NOT NULL DEFAULT 0")
+            connection.execute("CREATE INDEX IF NOT EXISTS purchases_order_index ON purchases (order_id)")
             job_columns = {row[1] for row in connection.execute("PRAGMA table_info(job_diagnostics)")}
             if "mode" not in job_columns:
                 connection.execute("ALTER TABLE job_diagnostics ADD COLUMN mode TEXT")
@@ -371,6 +405,8 @@ class Billing:
             subscription_columns = {row[1] for row in connection.execute("PRAGMA table_info(subscriptions)")}
             if "next_product_id" not in subscription_columns:
                 connection.execute("ALTER TABLE subscriptions ADD COLUMN next_product_id TEXT")
+            if "provider" not in subscription_columns:
+                connection.execute("ALTER TABLE subscriptions ADD COLUMN provider TEXT NOT NULL DEFAULT 'google_play'")
             period_columns = {row[1] for row in connection.execute("PRAGMA table_info(subscription_periods)")}
             if "carried_from" not in period_columns:
                 connection.execute("ALTER TABLE subscription_periods ADD COLUMN carried_from TEXT")
@@ -476,7 +512,7 @@ class Billing:
         unused ones expire and FREE_MINUTES are given. Returns the minutes
         given. It is one transaction, so a crash leaves either the old
         period or the new one."""
-        if settings.billing.provider == "none":
+        if not settings.billing.enabled:
             return 0
         if not _free_minutes_enabled() and not _welcome_minutes_enabled():
             # Then this only lets left-over ones expire. Job status polls
@@ -498,7 +534,7 @@ class Billing:
         and paid. Paid minutes, and with them the total, are negative after
         a refunded purchase whose minutes were already used."""
         empty = {"minutes": 0, "monthly_minutes": 0, "paid_minutes": 0}
-        if settings.billing.provider == "none":
+        if not settings.billing.enabled:
             return empty
         with closing(self._connect()) as connection:
             user = connection.execute(
@@ -518,7 +554,7 @@ class Billing:
         return self.balances(user_id)["minutes"]
 
     def free_minutes_status(self, user_id: str) -> dict[str, int | None]:
-        if settings.billing.provider == "none" or (settings.billing.free_minutes or 0) <= 0:
+        if not settings.billing.enabled or (settings.billing.free_minutes or 0) <= 0:
             return {
                 "free_minutes_seconds_until_next_grant": None,
                 "free_minutes_next_grant_at": None,
@@ -539,7 +575,7 @@ class Billing:
         """Hold the job's cost until it is settled or released: from the
         monthly minutes first, the rest from the paid ones. Returns the
         minutes still available."""
-        if settings.billing.provider == "none" or cost <= 0:
+        if not settings.billing.enabled or cost <= 0:
             return None
         with self._connect() as connection:
             self._begin_write(connection)
@@ -677,8 +713,12 @@ class Billing:
         token: str,
         order_id: str,
         email: str | None = None,
+        provider: str = "google_play",
+        minutes: int | None = None,
     ) -> int:
-        minutes = settings.billing.products[product_id]
+        """Credit a paid purchase once. minutes: those it was sold with,
+        else the product's now."""
+        minutes = settings.billing.products[product_id] if minutes is None else minutes
         with self._connect() as connection:
             self._begin_write(connection)
             existing = connection.execute(
@@ -689,8 +729,9 @@ class Billing:
                 return 0
             self._ensure_user(connection, user_id, email)
             connection.execute(
-                "INSERT INTO purchases (product_id, purchase_token, order_id, user_id, minutes) VALUES (?, ?, ?, ?, ?)",
-                (product_id, token, order_id, user_id, minutes),
+                "INSERT INTO purchases (product_id, purchase_token, order_id, user_id, minutes, provider) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (product_id, token, order_id, user_id, minutes, provider),
             )
             connection.execute(
                 "UPDATE users SET minutes = minutes + ? WHERE user_id = ?",
@@ -726,10 +767,186 @@ class Billing:
             _log_minutes(connection, purchase["user_id"], "voided", -purchase["minutes"], purchase["order_id"])
             return purchase["user_id"], purchase["minutes"]
 
+    def take_back(self, provider: str, order_id: str, share: float) -> tuple[str, int] | None:
+        """Make the minutes taken back from a purchase share of them, from 0
+        to 1: more after a refund or a dispute, fewer after a dispute won.
+        Safe to repeat and in any order. Returns (user ID, minutes taken
+        now, negative when given back), or None when nothing changed."""
+        with self._connect() as connection:
+            self._begin_write(connection)
+            purchase = connection.execute(
+                "SELECT product_id, purchase_token, user_id, minutes, taken_minutes, voided_at FROM purchases "
+                "WHERE provider = ? AND order_id = ?",
+                (provider, order_id),
+            ).fetchone()
+            if purchase is None:
+                return None
+            target = math.ceil(purchase["minutes"] * min(1.0, max(0.0, share)) - 1e-9)
+            change = target - purchase["taken_minutes"]
+            if change == 0:
+                return None
+            connection.execute(
+                "UPDATE purchases SET taken_minutes = ?, voided_at = ? WHERE product_id = ? AND purchase_token = ?",
+                (target, int(time.time()) if target >= purchase["minutes"] else None,
+                 purchase["product_id"], purchase["purchase_token"]),
+            )
+            if purchase["user_id"] == DELETED_USER_ID:
+                return None
+            connection.execute(
+                "UPDATE users SET minutes = minutes - ? WHERE user_id = ?", (change, purchase["user_id"])
+            )
+            _log_minutes(connection, purchase["user_id"], "voided", -change, order_id)
+            return purchase["user_id"], change
+
+    def purchase_known(self, provider: str, order_id: str) -> bool:
+        with closing(self._connect()) as connection:
+            return connection.execute(
+                "SELECT 1 FROM purchases WHERE provider = ? AND order_id = ?", (provider, order_id)
+            ).fetchone() is not None
+
+    def void_subscription_order(self, token: str, order_id: str) -> tuple[str, int] | None:
+        """Take back what a subscription's order gave, once."""
+        with self._connect() as connection:
+            self._begin_write(connection)
+            return _void_subscription_order(connection, token, order_id)
+
+    def restore_subscription_order(self, token: str, order_id: str) -> tuple[str, int] | None:
+        """Give back, as paid minutes and once, what a dispute that was then
+        won had taken. The subscription itself has ended."""
+        with self._connect() as connection:
+            self._begin_write(connection)
+            period = connection.execute(
+                "SELECT user_id FROM subscription_periods "
+                "WHERE order_id = ? AND subscription_id = ? AND voided_at IS NOT NULL",
+                (order_id, subscription_key(token)),
+            ).fetchone()
+            if period is None or period["user_id"] == DELETED_USER_ID:
+                return None
+            # Zero once given back: the gift is logged under the same order.
+            owed = -int(connection.execute(
+                "SELECT COALESCE(SUM(minutes), 0) AS total FROM minute_ledger "
+                "WHERE user_id = ? AND note = ? AND kind = 'voided'",
+                (period["user_id"], order_id),
+            ).fetchone()["total"])
+            if owed <= 0:
+                return None
+            connection.execute("UPDATE users SET minutes = minutes + ? WHERE user_id = ?", (owed, period["user_id"]))
+            _log_minutes(connection, period["user_id"], "voided", owed, order_id)
+            return period["user_id"], owed
+
+    # --- Stripe ----------------------------------------------------------------
+
+    def stripe_customer(self, user_id: str) -> str | None:
+        with closing(self._connect()) as connection:
+            return _stripe_customer(connection, user_id)
+
+    def save_stripe_customer(self, user_id: str, customer_id: str, email: str | None = None) -> str:
+        """Remember a customer of the user, who may have several, as when
+        two requests made one at once. Returns the one to use."""
+        with self._connect() as connection:
+            self._begin_write(connection)
+            self._ensure_user(connection, user_id, email)
+            connection.execute(
+                "INSERT INTO stripe_customers (customer_id, user_id, created_at) VALUES (?, ?, ?) "
+                "ON CONFLICT DO NOTHING",
+                (customer_id, user_id, int(time.time())),
+            )
+            return _stripe_customer(connection, user_id) or customer_id
+
+    def forget_stripe_customer(self, customer_id: str) -> None:
+        """A customer deleted at Stripe: the next purchase makes another."""
+        now = int(time.time())
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE stripe_customers SET cancel_at = ?, cancelled_at = ? WHERE customer_id = ?",
+                (now, now, customer_id),
+            )
+
+    def user_exists(self, user_id: str) -> bool:
+        with closing(self._connect()) as connection:
+            return _user_exists(connection, user_id)
+
+    def running_subscription(self, user_id: str, provider: str, now: int | None = None) -> str | None:
+        """The token of the user's plan that runs, or waits for its payment."""
+        now = int(time.time()) if now is None else now
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT purchase_token FROM subscriptions WHERE user_id = ? AND provider = ? AND revoked_at IS NULL "
+                "AND replaced_by IS NULL AND state IN ('ACTIVE', 'CANCELED', 'IN_GRACE_PERIOD', 'ON_HOLD') "
+                "AND (auto_renewing = 1 OR expires_at > ?) ORDER BY expires_at DESC LIMIT 1",
+                (user_id, provider, now),
+            ).fetchone()
+        return row["purchase_token"] if row else None
+
+    def stripe_customer_owner(self, customer_id: str) -> str | None:
+        """The user of a customer; DELETED_USER_ID once the account is deleted."""
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT user_id, cancel_at FROM stripe_customers WHERE customer_id = ?", (customer_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        return DELETED_USER_ID if row["cancel_at"] is not None else row["user_id"]
+
+    def stripe_customers_to_cancel(self, limit: int = 20) -> list[str]:
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                "SELECT customer_id FROM stripe_customers WHERE cancel_at IS NOT NULL AND cancelled_at IS NULL "
+                "ORDER BY cancel_at LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [row["customer_id"] for row in rows]
+
+    def mark_stripe_customer_cancelled(self, customer_id: str) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE stripe_customers SET cancelled_at = ? WHERE customer_id = ?", (int(time.time()), customer_id)
+            )
+
+    def postpone_stripe_cancellation(self, customer_id: str) -> None:
+        """A customer Stripe refuses to cancel goes behind the others."""
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE stripe_customers SET cancel_at = ? WHERE customer_id = ?", (int(time.time()), customer_id)
+            )
+
+    def save_stripe_products(self, products: dict[str, str]) -> None:
+        with self._connect() as connection:
+            for stripe_product, product_id in products.items():
+                connection.execute(
+                    "INSERT INTO stripe_products (stripe_product, product_id) VALUES (?, ?) "
+                    "ON CONFLICT (stripe_product) DO UPDATE SET product_id = excluded.product_id",
+                    (stripe_product, product_id),
+                )
+
+    def stripe_product(self, stripe_product: str) -> str | None:
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT product_id FROM stripe_products WHERE stripe_product = ?", (stripe_product,)
+            ).fetchone()
+        return row["product_id"] if row else None
+
+    def stripe_event_handled(self, event_id: str) -> bool:
+        with closing(self._connect()) as connection:
+            return connection.execute(
+                "SELECT 1 FROM stripe_events WHERE event_id = ?", (event_id,)
+            ).fetchone() is not None
+
+    def record_stripe_event(self, event_id: str) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                "INSERT INTO stripe_events (event_id, at) VALUES (?, ?) ON CONFLICT (event_id) DO NOTHING",
+                (event_id, int(time.time())),
+            )
+
+    def prune_stripe_events(self, max_age_seconds: float) -> None:
+        with self._connect() as connection:
+            connection.execute("DELETE FROM stripe_events WHERE at < ?", (int(time.time() - max_age_seconds),))
+
     # --- Subscriptions ---------------------------------------------------------
 
     def record_subscription(self, user_id: str | None, info: "SubscriptionInfo", email: str | None = None) -> dict:
-        """Save what Google Play reports of a subscription, and start the
+        """Save what the provider reports of a subscription, and start the
         period of a paid order not seen before: its minutes replace the
         monthly ones, which expire. One transaction, so a crash leaves the
         order either given or not, and a repeat gives it once. user_id None
@@ -766,8 +983,8 @@ class Billing:
             connection.execute(
                 """INSERT INTO subscriptions
                    (id, purchase_token, user_id, product_id, state, expires_at, auto_renewing,
-                    latest_order_id, checked_at, created_at, acknowledged, next_product_id)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    latest_order_id, checked_at, created_at, acknowledged, next_product_id, provider)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT (id) DO UPDATE SET
                        product_id = excluded.product_id, state = excluded.state,
                        expires_at = excluded.expires_at, auto_renewing = excluded.auto_renewing,
@@ -778,7 +995,8 @@ class Billing:
                  int(info.auto_renewing), info.latest_order_id, now, now,
                  # A paid one waits to be acknowledged, and a pending one to be
                  # paid; others need nothing.
-                 int(info.acknowledged or (not info.paid and info.state != "PENDING")), info.deferred_product_id),
+                 int(info.acknowledged or (not info.paid and info.state != "PENDING")), info.deferred_product_id,
+                 info.provider),
             )
             subscription = connection.execute(
                 "SELECT revoked_at, replaced_by FROM subscriptions WHERE id = ?", (subscription_id,)
@@ -853,8 +1071,10 @@ class Billing:
             return {"status": "started" if given is not None else "recorded",
                     "minutes": given or 0, "user_id": user_id}
 
-    def subscriptions_to_check(self, now: int | None = None, limit: int = 100) -> list[str]:
-        """Purchase tokens to read from Google Play again: those whose
+    def subscriptions_to_check(
+        self, now: int | None = None, limit: int = 100, provider: str = "google_play",
+    ) -> list[str]:
+        """Purchase tokens to read from the provider again: those whose
         period ends soon or has ended, until they end for good, each read
         again more rarely the longer ago it expired; and those not yet
         acknowledged, as after a crash between saving and acknowledging,
@@ -863,11 +1083,11 @@ class Billing:
         with closing(self._connect()) as connection:
             rows = connection.execute(
                 """SELECT purchase_token, expires_at, checked_at, acknowledged FROM subscriptions
-                   WHERE replaced_by IS NULL AND revoked_at IS NULL AND user_id != ? AND (
+                   WHERE replaced_by IS NULL AND revoked_at IS NULL AND user_id != ? AND provider = ? AND (
                        acknowledged = 0
                        OR (state != 'EXPIRED' AND expires_at <= ? AND expires_at > ?))
                    ORDER BY checked_at LIMIT ?""",
-                (DELETED_USER_ID, now + SUBSCRIPTION_CHECK_AHEAD, now - SUBSCRIPTION_CHECK_FOR, limit * 4),
+                (DELETED_USER_ID, provider, now + SUBSCRIPTION_CHECK_AHEAD, now - SUBSCRIPTION_CHECK_FOR, limit * 4),
             ).fetchall()
         due = []
         for row in rows:
@@ -886,7 +1106,7 @@ class Billing:
         now, whether it renews, and for an unlimited one, whether its use in
         the last 24 hours is heavy (see unlimited_heavy_use)."""
         empty = {"subscription": None, "unlimited": False, "unlimited_heavy_use": False}
-        if settings.billing.provider == "none":
+        if not settings.billing.enabled:
             return empty
         now = int(time.time())
         with closing(self._connect()) as connection:
@@ -894,7 +1114,7 @@ class Billing:
             if period is None:
                 return empty
             subscription = connection.execute(
-                "SELECT state, auto_renewing, next_product_id FROM subscriptions WHERE id = ?",
+                "SELECT state, auto_renewing, next_product_id, provider FROM subscriptions WHERE id = ?",
                 (period["subscription_id"],),
             ).fetchone()
             used = _unlimited_used(connection, user_id, now) if period["minutes"] is None else 0
@@ -907,6 +1127,7 @@ class Billing:
         return {
             "subscription": {
                 "product_id": period["product_id"],
+                "provider": subscription["provider"] if subscription else "google_play",
                 "name": plan.name if plan else period["product_id"],
                 "minutes": period["minutes"],
                 "level": settings.billing.subscription_levels().get(period["product_id"], 0),
@@ -920,6 +1141,18 @@ class Billing:
             "unlimited": unlimited,
             "unlimited_heavy_use": unlimited and used >= settings.billing.unlimited_heavy_use_minutes,
         }
+
+    def subscriptions_renewing_elsewhere(self, user_id: str, provider: str, now: int | None = None) -> bool:
+        """Whether the user has a plan of another provider that runs or will
+        renew, so that buying one here would charge them twice."""
+        now = int(time.time()) if now is None else now
+        with closing(self._connect()) as connection:
+            return connection.execute(
+                "SELECT 1 FROM subscriptions WHERE user_id = ? AND provider != ? AND replaced_by IS NULL "
+                "AND revoked_at IS NULL AND (expires_at > ? AND state IN ('ACTIVE', 'IN_GRACE_PERIOD', 'CANCELED') "
+                "OR auto_renewing = 1 AND state != 'EXPIRED')",
+                (user_id, provider, now),
+            ).fetchone() is not None
 
     def end_subscription(self, token: str) -> None:
         """Google no longer knows the subscription: it expired long ago."""
@@ -948,7 +1181,7 @@ class Billing:
         Such jobs are never refused: they run one at a time
         (BILLING_UNLIMITED_HEAVY_USE_JOBS) and never on RunPod, so that one
         account cannot take every worker or run up the provider's bill."""
-        if settings.billing.provider == "none":
+        if not settings.billing.enabled:
             return False
         now = int(time.time())
         with closing(self._connect()) as connection:
@@ -1064,7 +1297,7 @@ class Billing:
     def is_developer(self, user_id: str | None) -> bool:
         """Whether an administrator made the account a developer's: its jobs
         are never charged, and the API shows it the developer extras."""
-        if settings.billing.provider == "none" or not user_id:
+        if not settings.billing.enabled or not user_id:
             return False
         with closing(self._connect()) as connection:
             user = connection.execute(
@@ -1230,6 +1463,12 @@ class Billing:
                     f"UPDATE {table} SET user_id = ? WHERE user_id = ?",
                     (DELETED_USER_ID, user_id),
                 )
+            # What the user pays at Stripe ends with the account: in the same
+            # transaction, so that a crash cannot leave them charged.
+            connection.execute(
+                "UPDATE stripe_customers SET user_id = ?, cancel_at = ? WHERE user_id = ? AND cancel_at IS NULL",
+                (DELETED_USER_ID, int(time.time()), user_id),
+            )
             # Totals stay right; whose minutes they were is forgotten.
             connection.execute(
                 "UPDATE minute_ledger SET user_id = ? WHERE user_id = ?",
@@ -1442,10 +1681,10 @@ ADMIN_WEB_WRITES = {
 # Tables whose rows take their ID from a sequence.
 SEQUENCES = {"admin_actions", "admin_web_caps", "minute_ledger"}
 # Purchase tokens are never shown, so the page cannot read them.
-PURCHASE_COLUMNS_SHOWN = ("product_id", "user_id", "minutes", "order_id", "voided_at")
+PURCHASE_COLUMNS_SHOWN = ("product_id", "user_id", "minutes", "order_id", "voided_at", "provider", "taken_minutes")
 SUBSCRIPTION_COLUMNS_SHOWN = (
     "id", "user_id", "product_id", "state", "expires_at", "auto_renewing", "latest_order_id",
-    "replaced_by", "revoked_at", "checked_at", "created_at", "acknowledged", "next_product_id",
+    "replaced_by", "revoked_at", "checked_at", "created_at", "acknowledged", "next_product_id", "provider",
 )
 TOKEN_TABLES = {"purchases": PURCHASE_COLUMNS_SHOWN, "subscriptions": SUBSCRIPTION_COLUMNS_SHOWN}
 
@@ -1635,7 +1874,7 @@ def _expire_stale_hold(connection: sqlite3.Connection, reservation, used: int) -
 
 
 def _free_minutes_enabled() -> bool:
-    return settings.billing.provider != "none" and (settings.billing.free_minutes or 0) > 0
+    return settings.billing.enabled and (settings.billing.free_minutes or 0) > 0
 
 
 def _user_hash(user_id: str) -> str:
@@ -1673,7 +1912,8 @@ RENEWAL_ANSWER_WAIT = 60 * 60
 
 @dataclass(frozen=True)
 class SubscriptionInfo:
-    """What Google Play reports of a subscription purchase."""
+    """What a provider reports of a subscription purchase; its states are
+    Google Play's."""
 
     token: str
     product_id: str
@@ -1689,6 +1929,7 @@ class SubscriptionInfo:
     # Ended because another purchase token replaced it (a change of plan).
     replaced: bool = False
     acknowledged: bool = True
+    provider: str = "google_play"
 
     @property
     def paid(self) -> bool:
@@ -1697,6 +1938,19 @@ class SubscriptionInfo:
     @property
     def entitled(self) -> bool:
         return self.state in ENTITLED_STATES
+
+
+def _user_exists(connection, user_id: str) -> bool:
+    return connection.execute("SELECT 1 FROM users WHERE user_id = ?", (user_id,)).fetchone() is not None
+
+
+def _stripe_customer(connection, user_id: str) -> str | None:
+    row = connection.execute(
+        "SELECT customer_id FROM stripe_customers WHERE user_id = ? AND cancel_at IS NULL "
+        "ORDER BY created_at DESC, customer_id DESC LIMIT 1",
+        (user_id,),
+    ).fetchone()
+    return row["customer_id"] if row else None
 
 
 class SubscriptionOwned(Exception):
@@ -1902,7 +2156,7 @@ def _credit_all_detail(detail: str | None) -> dict:
 # --- Welcome minutes -------------------------------------------------------------
 
 def _welcome_minutes_enabled() -> bool:
-    return settings.billing.provider != "none" and settings.billing.welcome_minutes > 0
+    return settings.billing.enabled and settings.billing.welcome_minutes > 0
 
 
 def _give_welcome_minutes(connection, user_id: str) -> None:

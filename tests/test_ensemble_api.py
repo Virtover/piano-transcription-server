@@ -417,7 +417,7 @@ def test_the_total_limit_holds_under_concurrent_mixed_submissions(api_context, s
 
 def test_the_per_user_limit_holds_under_concurrent_mixed_submissions(api_context, sent):
     client, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 1000}
     settings.limits.max_active_jobs = 1000
     settings.limits.max_active_jobs_per_user = 5

@@ -6,7 +6,7 @@ from app.worker import tasks
 
 
 def enable_billing(settings, free_minutes=5):
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 10}
     settings.billing.free_minutes = free_minutes
     settings.billing.free_minutes_period = "1d"

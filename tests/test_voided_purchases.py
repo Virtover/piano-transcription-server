@@ -12,7 +12,7 @@ NOW_MS = 1_800_000_000_000
 @pytest.fixture
 def billed(api_context):
     _, settings, billing = api_context
-    settings.billing.provider = "google_play"
+    settings.billing.providers = ["google_play"]
     settings.billing.products = {"starter": 10, "big": 60}
     settings.google_play.package_name = "com.example.app"
     return settings, billing
@@ -240,7 +240,7 @@ def test_sync_runs_only_with_configured_google_play(billed, monkeypatch):
     assert not main.voided_purchases_enabled()
 
     monkeypatch.setattr(google_play, "is_configured", lambda: True)
-    settings.billing.provider = "none"
+    settings.billing.providers = []
     assert not main.voided_purchases_enabled()
 
 
