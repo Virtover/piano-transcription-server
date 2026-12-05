@@ -1201,6 +1201,8 @@ def test_check_names_missing_prices_and_access(shop, monkeypatch):
     _, _, stripe = shop
 
     def lists(method, path, params=None, config=None, **_):
+        if method == "POST":
+            raise stripe_billing.StripeError("Stripe answered HTTP 404", 404, "resource_missing")
         return stripe(method, path, params) if path == "/v1/prices" else {"data": []}
 
     monkeypatch.setattr(stripe_billing, "request", lists)
@@ -1216,3 +1218,38 @@ def test_check_names_missing_prices_and_access(shop, monkeypatch):
 
     result = check_stripe(settings, refused)
     assert result.status == "fail" and "events" in result.detail
+
+
+def test_check_names_a_missing_write_permission(shop, monkeypatch):
+    """Probes write to IDs no object has: 404 means the key may write, 403 that it may not."""
+    from app.config import settings
+
+    _, _, stripe = shop
+    writes = []
+
+    def answer(refuse):
+        def request(method, path, params=None, config=None, **_):
+            if method != "POST":
+                return stripe(method, path, params) if path == "/v1/prices" else {"data": []}
+            writes.append((path, params))
+            if path.startswith(refuse):
+                raise stripe_billing.StripeError("Stripe answered HTTP 403", 403, "more_permissions_required")
+            raise stripe_billing.StripeError("Stripe answered HTTP 404", 404, "resource_missing")
+        return request
+
+    monkeypatch.setattr(stripe_billing, "request", answer("/nothing"))
+    assert check_stripe(settings, answer("/nothing")).status == "ok"
+    # Every probe changes nothing: an empty update of an object that does not exist.
+    assert writes and all(params == {} and "writeaccesscheck" in path for path, params in writes)
+
+    result = check_stripe(settings, answer("/v1/prices/"))
+    assert result.status == "fail" and "may not write Prices" in result.detail
+    assert "Write access to Prices" in result.hint
+
+    def outage(method, path, params=None, config=None, **_):
+        if method == "POST":
+            raise stripe_billing.StripeError("Stripe could not be reached (ConnectionError)")
+        return answer("/nothing")(method, path, params)
+
+    result = check_stripe(settings, outage)
+    assert result.status == "fail" and "could not be reached" in result.detail

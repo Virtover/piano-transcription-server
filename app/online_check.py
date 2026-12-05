@@ -339,6 +339,17 @@ def check_client_ids(config) -> Result:
     )
 
 
+# Each write permission the server uses, probed on an ID no object has.
+STRIPE_WRITE_PROBES = (
+    ("Customers", "/v1/customers/cus_writeaccesscheck"),
+    ("Checkout Sessions", "/v1/checkout/sessions/cs_writeaccesscheck/expire"),
+    ("Subscriptions", "/v1/subscriptions/sub_writeaccesscheck"),
+    ("Subscriptions (schedules)", "/v1/subscription_schedules/sub_sched_writeaccesscheck/release"),
+    ("Prices", "/v1/prices/price_writeaccesscheck"),
+    ("Customer portal", "/v1/billing_portal/configurations/bpc_writeaccesscheck"),
+)
+
+
 def check_stripe(config, request: Callable | None = None) -> Result:
     from app import stripe_billing
 
@@ -368,6 +379,20 @@ def check_stripe(config, request: Callable | None = None) -> Result:
                 403: f"The restricted key may not read {what}; give it the access requirements lists.",
             }.get(status)
             return Result("Stripe", "fail", f"Reading {what}: {error}", hint)
+    # Writes to objects that do not exist change nothing: Stripe checks the key's
+    # permissions first (403 more_permissions_required), then finds no object (404).
+    for permission, path in STRIPE_WRITE_PROBES:
+        try:
+            request("POST", path, {}, config=config)
+        except Exception as error:
+            if getattr(error, "code", None) == "resource_missing":
+                continue
+            if getattr(error, "status", None) == 403:
+                return Result("Stripe", "fail", f"The restricted key may not write {permission}",
+                              f"Give it Write access to {permission}, as requirements lists.")
+            return Result("Stripe", "fail", f"Checking write access to {permission}: {error}")
+        return Result("Stripe", "fail", f"Checking write access to {permission}: Stripe found {path}",
+                      "That object should not exist; report this.")
     try:
         catalog = stripe_billing.read_catalog(config)
     except Exception as error:
