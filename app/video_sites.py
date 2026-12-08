@@ -124,12 +124,13 @@ UNSUPPORTED = re.compile(r"Unsupported URL|is not a valid URL", re.IGNORECASE)
 TIMEOUT = re.compile(r"timed out", re.IGNORECASE)
 
 # Options for every yt-dlp call that reads a link. Retries are few and back
-# off: a site that refuses requests must not be asked harder.
+# off: a site that refuses requests must not be asked harder. YouTube's
+# player clients are yt-dlp's own choice, which follows YouTube's changes:
+# a fixed list goes stale (web and android came to give no audio links, and
+# links then failed with "Requested format is not available").
 YT_DLP_SITE_OPTIONS = [
     "--js-runtimes",
     "deno",
-    "--extractor-args",
-    "youtube:player_client=web,android",
     "--socket-timeout",
     "30",
     "--extractor-retries",

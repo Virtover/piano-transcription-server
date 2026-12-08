@@ -60,6 +60,11 @@ def test_links_share_their_sites_breaker(url, site):
     assert video_sites.site_of(url) == site
 
 
+def test_youtube_clients_are_left_to_yt_dlp():
+    # A fixed list went stale: web and android came to give no audio links.
+    assert not any("player_client" in option for option in video_sites.YT_DLP_SITE_OPTIONS)
+
+
 def test_without_an_allowed_list_the_site_is_the_domain(default_settings):
     default_settings.limits.source_url_allowed_hosts = []
 
