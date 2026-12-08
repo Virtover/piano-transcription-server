@@ -174,6 +174,32 @@ The MIDI can contain piano notes, velocities, onset and offset information, sust
 
 With `JOB_STORAGE=s3` (see [Job storage](architecture.md#job-storage)), it answers `307 Temporary Redirect` instead, to a signed link to the file in object storage, valid for 5 minutes. Clients must follow the redirect without the `Authorization` header and without the server password: the link carries its own signature, and storage refuses a request with a second one. Most HTTP clients drop those headers when a redirect leads to another host; `curl -L` does. Ask the API again for a new link rather than keeping one.
 
+## 🎼 Sheet music
+
+`POST /api/sheet-music` makes sheet music of any MIDI file, such as a downloaded result or a recording the app made: send the file as the raw request body, as for an upload. Nothing is stored or charged. When billing is enabled, add the `Authorization` header as for other requests.
+
+**Windows (PowerShell)**
+
+```powershell
+Invoke-WebRequest -Method Post `
+  -Uri "http://localhost:8000/api/sheet-music?format=musicxml&title=Nocturne" `
+  -ContentType 'audio/midi' -InFile .\transcription.mid -OutFile Nocturne.musicxml
+```
+
+**macOS and Linux**
+
+```bash
+curl -X POST "http://localhost:8000/api/sheet-music?format=musicxml&title=Nocturne" \
+  -H "Content-Type: audio/midi" --data-binary @transcription.mid -o Nocturne.musicxml
+```
+
+* `format=json` (the default) answers the score for an app to draw; `format=musicxml` a MusicXML 4.0 file for notation programs. `title`, up to 200 characters, is written on the score.
+* Bars come from the file's time signatures (4/4 before the first), and beats from its ticks: a result's [tempo map](architecture.md#-tempo-map) puts each beat of the recording on a quarter note. Notes are on a sixteenth-note grid, in two staves split at middle C. In each staff, notes that start together form a chord held until the staff's next chord at most. The key is the file's key signature, or else found from the notes.
+* In the JSON, `measures` have their `start` and `length` in grid steps (`divisions` per quarter note, 4), their time in `seconds`, and `time` where the meter changes. Each of the `events` is a chord or a rest (`rest: true`) on `staff` 1 (treble) or 2 (bass), in `measure`, with its `type` (`whole` to `16th`), `dots`, `seconds`, and `tie_start` / `tie_stop`. A chord's `notes` have their `pitch`, spelling (`step`, `alter`, `octave`), the `accidental` to write, if any, and `onset`, the time in seconds the note was played, to match the falling notes. `whole_measure` marks a whole-bar rest. `version` is 1; a client that finds a higher one should ask the user to update.
+* Answers over 1 KB are gzip-compressed for clients that send `Accept-Encoding: gzip`.
+* Limits: 1 MB of MIDI, 20,000 notes, and 3,000 bars, refused with `413` or `422` and `error_code` `sheet_music_failed`. Each API process makes two at a time; more get `503` with `Retry-After: 5`.
+* `GET /api/server-info` has `sheet_music`: `true`. Older servers answer `404`.
+
 ## 🚦 Limits
 
 The server limits how many transcriptions are in progress at once: uploading, being checked, queued, or running. When a limit is reached, new submissions get `429 Too Many Requests` with `Retry-After: 60` and a `detail` message for the user:
@@ -328,6 +354,7 @@ A failed job has an `error_code` next to its `error`. Refusals of a link, and `4
 | `subscription_owned` | `409`, from verifying a subscription | Another account of the app has this subscription. | Tell the user to sign in with the account that bought it. Do not retry. |
 | `invalid_clip` | `422` | `start_seconds` or `end_seconds` lie outside the video or file, or the part is shorter than 1 second; see [Only a part](#-only-a-part-of-a-video-or-file). | Let the user choose the part again, within the length. |
 | `variant_unavailable` | `404`, from a MIDI download | The job has no such variant: a piano version that was the same as a harder one, had no notes, or could not be made, or any version of a job from before them. `variants` in the status lists those it has. | Offer only the job's `variants`. |
+| `sheet_music_failed` | `422` or `413`, from sheet music | The file is not MIDI, has no notes, or exceeds the limits; see [Sheet music](#-sheet-music). | Show the message; keep the falling notes. |
 | `arrangement_unavailable` | `409`, or `503` | Ensemble transcriptions are off on this server (`409`), or live workers exist, none takes them, and outsourcing is off (`503`). | Hide or disable the ensemble option; on `503`, retry later. |
 | `transcription_failed` | a failed job | Converting or transcribing the audio failed. | Show the message. |
 | `transcription_interrupted` | a failed job | A restart or a stopped worker interrupted the job. | Submit it again. |

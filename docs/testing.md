@@ -173,6 +173,7 @@ CI runs as an ordinary user, not root, so code must not write to the container p
 | `test_load_placement.py` | Placing jobs by load: a busy GPU, or one without VRAM, leaves a job to a less busy device with room; GPU and CPU sampling. |
 | `test_cluster_scripts.py` | The cluster's host scripts: `nodes hub`, `invite`, `revoke`, and `join`, what an invite holds and never holds, node mode of `scripts/server.py`, and the registry's images. |
 | `test_node_redis_rules.py` | A node's Redis rules, and transactions across a Redis restart, on a real Redis (Docker; see [Tests on a real Redis](#-tests-on-a-real-redis)). |
+| `test_sheet_music.py` | Sheet music of a MIDI file (`app/sheet_music.py`, `POST /api/sheet-music`): bars, note values, and ties; every bar of both staves filled; accidentals, the key, and times by the tempo; MusicXML; damaged and hostile files only ever refused with `sheet_music_failed`; the limits, the busy answer, gzip, sign-in, and the server info flag. |
 | `test_transcriptions_api.py` | Job creation, status, cancellation, MIDI download, path checks, job ownership, reservations, and startup and worker errors. |
 | `test_billing_api.py` | Server info, cost, balance, Google Play purchase verification, and free-minute grants. |
 | `test_developer.py` | Developer accounts: never charged, not held to the per-user limit, job details and the server's state only for them, and the column added to old databases. |
