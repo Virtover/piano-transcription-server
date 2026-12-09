@@ -54,6 +54,7 @@ python scripts/kube.py restart 5m                               # server.py's an
 | `app/disk.py` | `MIN_FREE_DISK_GIB`: jobs wait for disk room, a job whose disk filled up is tried once more, the API refuses submissions while the disk is full, and warns while it is low |
 | `dettato_cpu/` | `server.cpp`, the dettato.cpp tool CPU workers run, built in `Dockerfile.worker`'s `dettato-cpp` stage |
 | `app/transcription/budget.py` | The per-device memory budget that piano and ensemble steps share |
+| `app/developer_ads.py`, `app/admin/ads.py` | Developer ads: made-up full-screen ads only developers' apps show when idle; texts, font, colours, the app's drawing or up to six images (stored by SHA-256 in the billing database); stored from the admin web page, read by `GET /api/developer/ads` |
 | `app/announcements.py` | Announcements for the apps: checks, who sees which, and the API's cache; written by `app/admin/announce.py` and the admin web page, read by `app/api/routes/announcements.py` |
 | `app/billing.py` | Billing database (PostgreSQL; SQLite only for legacy installs), also job diagnostics |
 | `app/stripe_billing.py`, `app/api/routes/stripe.py` | Stripe: checkouts, the portal, webhooks, and the sync that makes up for missed ones; gives only what it read from Stripe as paid |
