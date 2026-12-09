@@ -27,17 +27,18 @@ import uuid
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from app.admin import announce, audit, jobs, report, status, users, web
+from app.admin import ads, announce, audit, jobs, report, status, users, web
 from app.admin import limits as limit_controls
 from app.admin.common import AdminError, check_reason, parse_duration
 from app.admin.common import audit as log_action
 from app.admin_web import SERVICE_HOST
 from app.admin_web.access import HEADER, AccessVerifier, Denied
 from app.admin_web.actions import CREDIT_ALL_LIMIT, ACTIONS, CREDIT_LIMIT
+from app import developer_ads
 from app.config import settings
 from app.worker import tasks
 
@@ -56,11 +57,19 @@ MAX_LIMIT = 200
 CHANGES_PER_HOUR = 30
 CONFIRM_PREFIX = "admin_web:confirm:"
 RATE_PREFIX = "admin_web:rate:"
+UPLOAD_PREFIX = "admin_web:uploads:"
+# The largest request the page sends: a developer ad's six images of 1 MiB,
+# as base64, with room for the rest.
+MAX_BODY_BYTES = 10 * 1024 * 1024
+# A plan waits in Redis with its arguments; one this large carries images.
+LARGE_PLAN_BYTES = 256 * 1024
+# Plans with images one administrator may make in an hour.
+UPLOADS_PER_HOUR = 20
 # Everything the page loads is its own; nothing may frame it, and nothing it
 # shows may be cached or sent elsewhere.
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
-        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; "
+        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; "
         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     ),
     "X-Content-Type-Options": "nosniff",
@@ -125,6 +134,17 @@ def create_app(config=None, verifier: AccessVerifier | None = None, clock=time.t
         response = await call_next(request)
         response.headers.update(SECURITY_HEADERS)
         return response
+
+    # Registered last, so it runs first: a body is refused before it is read.
+    @app.middleware("http")
+    async def body_limit(request: Request, call_next):
+        if request.method in ("POST", "PUT", "PATCH"):
+            length = request.headers.get("content-length")
+            if length is None or not length.isdigit():
+                return JSONResponse({"detail": "Send the body with its length"}, status_code=411, headers=SECURITY_HEADERS)
+            if int(length) > MAX_BODY_BYTES:
+                return JSONResponse({"detail": "The request is too large"}, status_code=413, headers=SECURITY_HEADERS)
+        return await call_next(request)
 
     @app.exception_handler(AdminError)
     async def admin_error(request: Request, error: AdminError):
@@ -264,6 +284,22 @@ def create_app(config=None, verifier: AccessVerifier | None = None, clock=time.t
     def get_announcements(email: str = Depends(readable), ended: bool = False):
         return announce.listing(ended=ended)
 
+    @app.get("/api/ads")
+    def get_ads(email: str = Depends(readable), ended: bool = False):
+        return ads.listing(ended=ended)
+
+    @app.get("/api/ads/images/{image}")
+    def get_ad_image(image: str, email: str = Depends(readable)):
+        try:
+            developer_ads.check_image_id(image)
+        except developer_ads.InvalidAd:
+            raise HTTPException(404, "No such image") from None
+        found = tasks.billing.developer_ad_image(image)
+        if found is None:
+            raise HTTPException(404, "No such image")
+        # Its type from its bytes, checked when it was stored, never from the row alone.
+        return Response(found[1], media_type=developer_ads.image_type(found[1]))
+
     @app.get("/api/audit")
     def get_audit(email: str = Depends(readable), limit: int = Query(30, ge=1, le=MAX_LIMIT)):
         return audit.entries(limit)
@@ -318,6 +354,17 @@ def create_app(config=None, verifier: AccessVerifier | None = None, clock=time.t
         if count > CHANGES_PER_HOUR:
             raise HTTPException(429, f"At most {CHANGES_PER_HOUR} changes an hour from the page; use the command line")
 
+    def count_uploads(email: str) -> None:
+        """Plans with images wait in Redis for two minutes each: so few an hour
+        that they cannot fill its memory."""
+        key = f"{UPLOAD_PREFIX}{digest(email)[:16]}:{int(clock() // 3600)}"
+        with tasks.redis.pipeline() as pipe:
+            pipe.incr(key)
+            pipe.expire(key, 3600)
+            count, _ = pipe.execute()
+        if count > UPLOADS_PER_HOUR:
+            raise HTTPException(429, f"At most {UPLOADS_PER_HOUR} reviews with images an hour")
+
     @app.post("/api/actions/plan", dependencies=[Depends(same_origin)])
     def plan_action(body: ActionRequest, email: str = Depends(writable)):
         action = ACTIONS.get(body.action)
@@ -327,8 +374,10 @@ def create_app(config=None, verifier: AccessVerifier | None = None, clock=time.t
         reason = check_reason(body.reason, required=action.reason_required)
         plan = action.plan(args)
         token = secrets.token_urlsafe(24)
-        stored = {"email": email, "action": body.action, "args": args, "reason": reason, "plan": plan_digest(plan)}
-        tasks.redis.set(CONFIRM_PREFIX + digest(token), json.dumps(stored), ex=TOKEN_SECONDS)
+        stored = json.dumps({"email": email, "action": body.action, "args": args, "reason": reason, "plan": plan_digest(plan)})
+        if len(stored) > LARGE_PLAN_BYTES:
+            count_uploads(email)
+        tasks.redis.set(CONFIRM_PREFIX + digest(token), stored, ex=TOKEN_SECONDS)
         return {"action": body.action, "title": action.title, "serious": action.serious, "plan": plan,
                 "reason": reason, "token": token, "expires_in": TOKEN_SECONDS,
                 "type_to_confirm": action.typed(args) if action.typed else None}

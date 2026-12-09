@@ -1,0 +1,214 @@
+import gzip
+import io
+import random
+import xml.etree.ElementTree as ElementTree
+
+import mido
+import pytest
+
+from app import sheet_music
+from app.api.routes import sheet_music as sheet_music_routes
+from app.sheet_music import SheetMusicError
+
+TPB = 480
+
+
+def midi_bytes(notes, meta=(), ticks_per_beat=TPB, channel=0) -> bytes:
+    """A one-track MIDI file of (start beat, end beat, pitch) notes and
+    (beat, MetaMessage) meta events."""
+    midi = mido.MidiFile(ticks_per_beat=ticks_per_beat)
+    track = mido.MidiTrack()
+    midi.tracks.append(track)
+    events = [(round(beat * ticks_per_beat), 0, message) for beat, message in meta]
+    for start, end, pitch in notes:
+        events.append((round(start * ticks_per_beat), 2, mido.Message("note_on", note=pitch, velocity=80, channel=channel)))
+        events.append((round(end * ticks_per_beat), 1, mido.Message("note_off", note=pitch, channel=channel)))
+    events.sort(key=lambda event: event[:2])
+    last = 0
+    for tick, _, message in events:
+        track.append(message.copy(time=tick - last))
+        last = tick
+    buffer = io.BytesIO()
+    midi.save(file=buffer)
+    return buffer.getvalue()
+
+
+def staff_events(score, staff):
+    return [event for event in score.events if event.staff == staff]
+
+
+def test_bars_values_and_ties():
+    # A whole bar of quarters, then a half note that starts on beat 4 and is tied over the bar line.
+    notes = [(0, 1, 60), (1, 2, 62), (2, 3, 64), (3, 5, 65)]
+    score = sheet_music.generate(midi_bytes(notes))
+    treble = staff_events(score, 1)
+    assert [(e.start, e.duration, e.type) for e in treble] == [
+        (0, 4, "quarter"), (4, 4, "quarter"), (8, 4, "quarter"), (12, 4, "quarter"),
+        (16, 4, "quarter"), (20, 4, "quarter"), (24, 8, "half"),
+    ]
+    tied = treble[3:5]
+    assert tied[0].tie_start and not tied[0].tie_stop
+    assert tied[1].tie_stop and not tied[1].tie_start
+    assert treble[5].notes == [] and treble[6].notes == []
+    # The bass staff has only whole-bar rests.
+    assert all(e.whole_measure for e in staff_events(score, 2))
+    assert [m.length for m in score.measures] == [16, 16]
+
+
+def test_every_bar_of_every_staff_is_filled():
+    rng = random.Random(7)
+    notes = []
+    for _ in range(400):
+        start = rng.randrange(0, 400) / 4 + rng.choice((0, 0.07, -0.05))
+        notes.append((max(0, start), max(0, start) + rng.choice((0.25, 0.5, 1, 1.5, 3, 7)), rng.randrange(28, 100)))
+    meta = [(0, mido.MetaMessage("time_signature", numerator=3, denominator=4)),
+            (30, mido.MetaMessage("time_signature", numerator=6, denominator=8))]
+    score = sheet_music.generate(midi_bytes(notes, meta))
+    assert score.measures[0].time == (3, 4)
+    for index, measure in enumerate(score.measures):
+        for staff in (1, 2):
+            events = [e for e in score.events if e.measure == index and e.staff == staff]
+            assert sum(e.duration for e in events) == measure.length
+            assert all(measure.start <= e.start < measure.start + measure.length for e in events)
+            assert all(e.type in {name for _, name, _ in sheet_music.VALUES} for e in events)
+
+
+def test_accidentals_last_to_the_end_of_the_bar():
+    # F#, F#, F (natural), then F# again in the next bar.
+    notes = [(0, 1, 66), (1, 2, 66), (2, 3, 65), (4, 5, 66)]
+    score = sheet_music.generate(midi_bytes(notes, [(0, mido.MetaMessage("key_signature", key="C"))]))
+    marks = [e.notes[0].get("accidental") for e in staff_events(score, 1) if e.notes]
+    assert marks == ["sharp", None, "natural", "sharp"]
+
+
+def test_the_key_comes_from_the_file_or_from_the_notes():
+    a_minor = midi_bytes([(0, 1, 69)], [(0, mido.MetaMessage("key_signature", key="Am"))])
+    assert (sheet_music.generate(a_minor).fifths, sheet_music.generate(a_minor).mode) == (0, "minor")
+    # A G major scale and its tonic chord: one sharp, spelled F#.
+    g_major = [(i, i + 1, p) for i, p in enumerate([67, 69, 71, 72, 74, 76, 78, 79])] + [(8, 12, 55), (8, 12, 59)]
+    score = sheet_music.generate(midi_bytes(g_major))
+    assert score.fifths == 1
+    f_sharp = next(n for e in score.events for n in e.notes if n["pitch"] == 78)
+    assert (f_sharp["step"], f_sharp["alter"]) == ("F", 1) and "accidental" not in f_sharp
+
+
+def test_times_follow_the_tempo_changes():
+    meta = [(0, mido.MetaMessage("set_tempo", tempo=500_000)), (4, mido.MetaMessage("set_tempo", tempo=1_000_000))]
+    score = sheet_music.generate(midi_bytes([(0, 1, 60), (4, 5, 60), (5, 6, 60)], meta))
+    onsets = [e.notes[0]["onset"] for e in staff_events(score, 1) if e.notes]
+    assert onsets == [0.0, 2.0, 3.0]
+    assert [m.seconds for m in score.measures] == [0.0, 2.0]
+    assert score.seconds == 6.0
+
+
+@pytest.mark.parametrize("data, message", [
+    (b"", "empty"),
+    (b"not a midi file at all", "not a MIDI file"),
+    # The header's division in SMPTE frames (25 fps, 40 ticks), which mido does not write itself.
+    (midi_bytes([(0, 1, 60)])[:12] + b"\xe7\x28" + midi_bytes([(0, 1, 60)])[14:], "no beats"),
+    (midi_bytes([(0, 1, 36)], channel=9), "no notes"),
+    (b"M" * (sheet_music.MAX_MIDI_BYTES + 1), "larger than"),
+], ids=["empty", "not-midi", "smpte", "drums-only", "too-large"])
+def test_files_that_cannot_become_sheet_music(data, message):
+    with pytest.raises(SheetMusicError, match=message):
+        sheet_music.generate(data)
+
+
+def test_limits_bound_the_work(monkeypatch):
+    monkeypatch.setattr(sheet_music, "MAX_NOTES", 10)
+    with pytest.raises(SheetMusicError, match="more than 10 notes"):
+        sheet_music.generate(midi_bytes([(i, i + 1, 60) for i in range(11)]))
+    monkeypatch.setattr(sheet_music, "MAX_MEASURES", 5)
+    with pytest.raises(SheetMusicError, match="longer than 5 bars"):
+        sheet_music.generate(midi_bytes([(0, 1, 60), (40, 41, 60)]))
+
+
+def test_damaged_files_only_ever_raise_sheet_music_errors():
+    """Whatever a user sends, the answer is a score or a SheetMusicError,
+    never another exception (a 500)."""
+    valid = midi_bytes([(i / 2, i / 2 + 1, 48 + i % 40) for i in range(60)],
+                       [(0, mido.MetaMessage("time_signature", numerator=3, denominator=4))])
+    rng = random.Random(3)
+    for _ in range(300):
+        data = bytearray(valid)
+        for _ in range(rng.randrange(1, 12)):
+            data[rng.randrange(len(data))] = rng.randrange(256)
+        if rng.random() < 0.3:
+            del data[rng.randrange(len(data)):]
+        try:
+            score = sheet_music.generate(bytes(data))
+        except SheetMusicError:
+            continue
+        sheet_music.to_musicxml(score)
+
+
+def test_musicxml():
+    c_major = [(0, mido.MetaMessage("key_signature", key="C"))]
+    score = sheet_music.generate(midi_bytes([(0, 1, 61), (1, 5, 48)], c_major), title='<b>"Nocturne"</b> \x07')
+    text = sheet_music.to_musicxml(score)
+    assert text.startswith(b'<?xml version="1.0" encoding="UTF-8"')
+    root = ElementTree.fromstring(text.split(b"\n", 2)[2])
+    assert root.findtext("work/work-title") == '<b>"Nocturne"</b>'
+    measures = root.findall("part/measure")
+    assert len(measures) == 2
+    first = measures[0]
+    assert first.findtext("attributes/divisions") == "4"
+    assert [clef.findtext("sign") for clef in first.findall("attributes/clef")] == ["G", "F"]
+    assert first.findtext("backup/duration") == "16"
+    c_sharp = first.find("note")
+    assert (c_sharp.findtext("pitch/step"), c_sharp.findtext("pitch/alter"), c_sharp.findtext("accidental")) == \
+        ("C", "1", "sharp")
+    # The bass C from beat 2 to the next bar's beat 1: quarter, half, quarter, tied.
+    ties = [tie.get("type") for tie in root.iter("tie")]
+    assert ties == ["start", "stop", "start", "stop"]
+
+
+def test_api_json_musicxml_and_gzip(api_context):
+    client, _, _ = api_context
+    data = midi_bytes([(i, i + 1, 60 + i % 12) for i in range(64)])
+    response = client.post("/api/sheet-music?title=Etude", content=data,
+                           headers={"Content-Type": "audio/midi", "Accept-Encoding": "identity"})
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/json"
+    body = response.json()
+    assert body["version"] == 1 and body["title"] == "Etude" and body["divisions"] == 4
+    assert len(body["measures"]) == 16
+
+    response = client.post("/api/sheet-music?format=musicxml&title=Etude%20%2F..%2Fx", content=data,
+                           headers={"Accept-Encoding": "identity"})
+    assert response.status_code == 200
+    assert response.headers["content-disposition"] == 'attachment; filename="Etude x.musicxml"'
+    assert b"<score-partwise" in response.content
+
+    # Asked by an HTTP client that unpacks gzip itself: the raw bytes are compressed.
+    with client.stream("POST", "/api/sheet-music", content=data, headers={"Accept-Encoding": "gzip"}) as streamed:
+        assert streamed.headers["content-encoding"] == "gzip"
+        raw = b"".join(streamed.iter_raw())
+    assert gzip.decompress(raw).startswith(b'{"version":1')
+
+
+def test_api_refusals(api_context, monkeypatch):
+    client, settings, _ = api_context
+    response = client.post("/api/sheet-music", content=b"junk")
+    assert response.status_code == 422
+    assert response.json()["detail"]["error_code"] == "sheet_music_failed"
+
+    response = client.post("/api/sheet-music", content=b"M" * (sheet_music.MAX_MIDI_BYTES + 1))
+    assert response.status_code == 413
+
+    monkeypatch.setattr(sheet_music_routes, "slots", sheet_music_routes.threading.BoundedSemaphore(1))
+    sheet_music_routes.slots.acquire()
+    response = client.post("/api/sheet-music", content=midi_bytes([(0, 1, 60)]))
+    assert response.status_code == 503 and response.headers["retry-after"] == "5"
+    sheet_music_routes.slots.release()
+
+    settings.billing.providers = ["google_play"]
+    assert client.post("/api/sheet-music", content=midi_bytes([(0, 1, 60)])).status_code == 401
+    signed_in = client.post("/api/sheet-music", content=midi_bytes([(0, 1, 60)]),
+                            headers={"Authorization": "Bearer user"})
+    assert signed_in.status_code == 200
+
+
+def test_server_info_offers_sheet_music(api_context):
+    client, _, _ = api_context
+    assert client.get("/api/server-info").json()["sheet_music"] is True

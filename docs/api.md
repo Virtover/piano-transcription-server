@@ -174,6 +174,32 @@ The MIDI can contain piano notes, velocities, onset and offset information, sust
 
 With `JOB_STORAGE=s3` (see [Job storage](architecture.md#job-storage)), it answers `307 Temporary Redirect` instead, to a signed link to the file in object storage, valid for 5 minutes. Clients must follow the redirect without the `Authorization` header and without the server password: the link carries its own signature, and storage refuses a request with a second one. Most HTTP clients drop those headers when a redirect leads to another host; `curl -L` does. Ask the API again for a new link rather than keeping one.
 
+## 🎼 Sheet music
+
+`POST /api/sheet-music` makes sheet music of any MIDI file, such as a downloaded result or a recording the app made: send the file as the raw request body, as for an upload. Nothing is stored or charged. When billing is enabled, add the `Authorization` header as for other requests.
+
+**Windows (PowerShell)**
+
+```powershell
+Invoke-WebRequest -Method Post `
+  -Uri "http://localhost:8000/api/sheet-music?format=musicxml&title=Nocturne" `
+  -ContentType 'audio/midi' -InFile .\transcription.mid -OutFile Nocturne.musicxml
+```
+
+**macOS and Linux**
+
+```bash
+curl -X POST "http://localhost:8000/api/sheet-music?format=musicxml&title=Nocturne" \
+  -H "Content-Type: audio/midi" --data-binary @transcription.mid -o Nocturne.musicxml
+```
+
+* `format=json` (the default) answers the score for an app to draw; `format=musicxml` a MusicXML 4.0 file for notation programs. `title`, up to 200 characters, is written on the score.
+* Bars come from the file's time signatures (4/4 before the first), and beats from its ticks: a result's [tempo map](architecture.md#-tempo-map) puts each beat of the recording on a quarter note. Notes are on a sixteenth-note grid, in two staves split at middle C. In each staff, notes that start together form a chord held until the staff's next chord at most. The key is the file's key signature, or else found from the notes.
+* In the JSON, `measures` have their `start` and `length` in grid steps (`divisions` per quarter note, 4), their time in `seconds`, and `time` where the meter changes. Each of the `events` is a chord or a rest (`rest: true`) on `staff` 1 (treble) or 2 (bass), in `measure`, with its `type` (`whole` to `16th`), `dots`, `seconds`, and `tie_start` / `tie_stop`. A chord's `notes` have their `pitch`, spelling (`step`, `alter`, `octave`), the `accidental` to write, if any, and `onset`, the time in seconds the note was played, to match the falling notes. `whole_measure` marks a whole-bar rest. `version` is 1; a client that finds a higher one should ask the user to update.
+* Answers over 1 KB are gzip-compressed for clients that send `Accept-Encoding: gzip`.
+* Limits: 1 MB of MIDI, 20,000 notes, and 3,000 bars, refused with `413` or `422` and `error_code` `sheet_music_failed`. Each API process makes two at a time; more get `503` with `Retry-After: 5`.
+* `GET /api/server-info` has `sheet_music`: `true`. Older servers answer `404`.
+
 ## 🚦 Limits
 
 The server limits how many transcriptions are in progress at once: uploading, being checked, queued, or running. When a limit is reached, new submissions get `429 Too Many Requests` with `Retry-After: 60` and a `detail` message for the user:
@@ -328,6 +354,7 @@ A failed job has an `error_code` next to its `error`. Refusals of a link, and `4
 | `subscription_owned` | `409`, from verifying a subscription | Another account of the app has this subscription. | Tell the user to sign in with the account that bought it. Do not retry. |
 | `invalid_clip` | `422` | `start_seconds` or `end_seconds` lie outside the video or file, or the part is shorter than 1 second; see [Only a part](#-only-a-part-of-a-video-or-file). | Let the user choose the part again, within the length. |
 | `variant_unavailable` | `404`, from a MIDI download | The job has no such variant: a piano version that was the same as a harder one, had no notes, or could not be made, or any version of a job from before them. `variants` in the status lists those it has. | Offer only the job's `variants`. |
+| `sheet_music_failed` | `422` or `413`, from sheet music | The file is not MIDI, has no notes, or exceeds the limits; see [Sheet music](#-sheet-music). | Show the message; keep the falling notes. |
 | `arrangement_unavailable` | `409`, or `503` | Ensemble transcriptions are off on this server (`409`), or live workers exist, none takes them, and outsourcing is off (`503`). | Hide or disable the ensemble option; on `503`, retry later. |
 | `transcription_failed` | a failed job | Converting or transcribing the audio failed. | Show the message. |
 | `transcription_interrupted` | a failed job | A restart or a stopped worker interrupted the job. | Submit it again. |
@@ -340,6 +367,7 @@ A failed job's minutes are always given back. A request the API cannot parse get
 * `GET /api/billing/cost?source_url=...` reads video duration and returns the transcription cost before submission. For a file, use `?duration_seconds=...` instead. Pass exactly one of the two. For a link, the answer also has what an app can show of it before submitting, from the same check (no further request to the site), each only when known: `title` and `channel` (the uploader when the site names no channel), at most 300 characters each, and `thumbnail` and `webpage_url`, only when they are `https` links safe to show (no credentials, no other port, no local or non-public host). A file's cost has none of them; older apps ignore them. With `start_seconds` or `end_seconds`, the cost is of only that part; see [Only a part](#-only-a-part-of-a-video-or-file). When billing is enabled, it needs the `Authorization` header like other requests.
 * `GET /api/billing/balance` returns the authenticated user's balance and free-minute timing. Each user has two balances: `monthly_minutes`, renewed to `FREE_MINUTES` every `free_minutes_period` (the unused ones expire) and spent first, and `paid_minutes`, bought or given by hand, which never expire. `minutes` is what is available in all, their sum; both leave out what running jobs hold. `free_minutes_next_grant_at` is when the monthly minutes are next renewed. `minutes` and `paid_minutes` are negative when a refunded purchase's minutes were already used; see [Refunds and chargebacks](google-play-billing.md#-refunds-and-chargebacks). Show the user that they owe minutes, and offer to buy more. `developer` is `true` for an account an administrator made a developer's: its jobs are never charged, so show its minutes as unlimited and offer no purchases.
 * `GET /api/developer/server`, only for a developer's account (`403` otherwise), returns the server's live state: jobs waiting or running against the limit (`active_jobs`, `max_active_jobs`), each backend's waiting and running jobs and oldest wait (`backends`), the local workers (`workers`, with how many take ensemble jobs as `ensemble`, and `arranging` with the same value), whether outsourcing and ensemble transcriptions are on (`ensemble`, and `arrangement` with the same value), whether submissions are paused or video links are off, and a pending restart or shutdown. For a developer's job, `GET /api/transcriptions/{job_id}` also returns `developer`: its length, what it would have cost, whether it was outsourced and why, and when it was queued, started, and finished.
+* `GET /api/developer/ads`, only for a developer's account (`403` otherwise), returns `{"version": 1, "ads": [...]}`: the made-up full-screen ads the app shows at random moments, besides its own, stored from the [admin web page](administration.md#-developer-ads). Each has its `id`, `product`, `headline`, `body` (plain text, line breaks allowed), `cta` (the button), `font` (`random`, `display`, `letter`, `sans`, `serif`, `mono`, or `cursive`), `colors` (two `#rrggbb` for the banner, or `null` for random ones), `art` (the app's drawing when there are no images: `random`, `lonely_piano`, `whole_rest`, `server_log`, `gpu_album`, `statue`, `metronome`, `spin_class`, `newspaper`, `coffee`, or `prize`; an app that does not know one draws a random one), and `images`, up to six image IDs shown in turn. `GET /api/developer/ads/images/{id}`, also only for developers, returns an image (PNG, JPEG, WebP, or GIF, at most 1 MiB). An ID is the SHA-256 of the image's bytes, so it never changes: the answer may be kept forever.
 * `POST /api/billing/google-play/verify` verifies and credits a completed Google Play purchase.
 * `server-info` names the providers in `billing_providers`. `offers` and `subscriptions` are Google Play's; `stripe`, while it is on, has Stripe's `offers` and `subscriptions`, each with `price_minor` (in the currency's smallest unit, tax included) and `currency`, and `prices`, the amount in every currency it is sold in, such as `{"pln": 1899, "eur": 449}`, and plans with `interval` and `interval_count`. `subscription.provider` in the balance says where the running plan was bought; only there it can be changed.
 * `POST /api/billing/stripe/checkout` with `product_id`, `request_id` (a UUID, the same for a retry), and optionally `currency`, one of `prices`' (the price's own by default), returns `session_id` and the `url` to open. HTTP 409 with `error_code` `subscription_elsewhere`, `subscription_exists`, or `request_expired` (make a new `request_id`).

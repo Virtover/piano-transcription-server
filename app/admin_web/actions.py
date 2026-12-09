@@ -9,12 +9,14 @@ writes job files, which the page's service may not, and the second cannot be
 undone.
 """
 
+import base64
+import binascii
 import secrets
 from dataclasses import dataclass
 from typing import Callable
 
-from app import announcements, cluster, controls, video_sites
-from app.admin import announce, jobs, limits, nodes, users
+from app import announcements, cluster, controls, developer_ads, video_sites
+from app.admin import ads, announce, jobs, limits, nodes, users
 from app.admin.common import AdminError, find_user, parse_duration
 from app.config import settings
 from app.worker import tasks
@@ -168,6 +170,47 @@ def _announcement_id(args: dict) -> dict:
     return {"id": _text(args, "id", length=64)}
 
 
+def _ad(args: dict) -> dict:
+    """The developer ad to store, checked, with its new images as base64:
+    the arguments wait as JSON in Redis until the change is confirmed."""
+    uploads = args.get("images") or []
+    keep = args.get("keep_images") or []
+    if not isinstance(uploads, list) or not isinstance(keep, list):
+        raise AdminError("images and keep_images must be lists")
+    if len(uploads) + len(keep) > developer_ads.MAX_IMAGES:
+        raise AdminError(f"An ad has at most {developer_ads.MAX_IMAGES} images")
+    decoded = []
+    for upload in uploads:
+        if not isinstance(upload, str) or len(upload) > developer_ads.IMAGE_BYTES * 4 // 3 + 4:
+            raise AdminError(f"Each image may be at most {developer_ads.IMAGE_BYTES // 1024} KiB")
+        try:
+            decoded.append(base64.b64decode(upload, validate=True))
+        except (binascii.Error, ValueError):
+            raise AdminError("An image is not base64") from None
+    ad_id = _text(args, "id", required=False, length=64)
+    if ad_id is None:
+        if args.get("replace") is True:
+            raise AdminError("Replacing needs the ad's ID")
+        ad_id = ads.free_id(developer_ads.id_from_product(_text(args, "product", length=developer_ads.LENGTHS["product"])))
+    item, images = ads.build({
+        "id": ad_id,
+        **{name: args.get(name) for name in ("product", "headline", "body", "cta", "font", "art", "colors")},
+    }, decoded, keep_images=keep)
+    return {
+        "ad": item,
+        "images": [[image_id, media_type, base64.b64encode(data).decode()] for image_id, media_type, data in images],
+        "replace": args.get("replace") is True,
+    }
+
+
+def _ad_images(args: dict) -> list[tuple[str, str, bytes]]:
+    return [(image_id, media_type, base64.b64decode(data)) for image_id, media_type, data in args["images"]]
+
+
+def _ad_id(args: dict) -> dict:
+    return {"id": _text(args, "id", length=64)}
+
+
 def _node_switch(args: dict) -> dict:
     if args.get("on") not in (True, False):
         raise AdminError("on must be true or false")
@@ -297,6 +340,19 @@ ACTIONS: dict[str, Action] = {
         _announcement_id,
         lambda args: announce.end_plan(args["id"]),
         lambda args, actor, reason: announce.end(args["id"], actor, reason),
+    ),
+    # Shown only to developers' accounts, so not serious.
+    "ads.add": Action(
+        "Store a developer ad",
+        _ad,
+        lambda args: ads.add_plan(args["ad"], _ad_images(args), args["replace"]),
+        lambda args, actor, reason: ads.add(args["ad"], _ad_images(args), args["replace"], actor, reason),
+    ),
+    "ads.end": Action(
+        "End a developer ad",
+        _ad_id,
+        lambda args: ads.end_plan(args["id"]),
+        lambda args, actor, reason: ads.end(args["id"], actor, reason),
     ),
     "limits.per_user": Action(
         "Change the per-user job limit",

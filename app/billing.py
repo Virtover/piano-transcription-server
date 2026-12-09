@@ -131,6 +131,14 @@ class Billing:
                         id TEXT PRIMARY KEY, content TEXT NOT NULL, starts_at BIGINT NOT NULL, ends_at BIGINT,
                         created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, created_by TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS developer_ads (
+                        id TEXT PRIMARY KEY, content TEXT NOT NULL, ended_at BIGINT,
+                        created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, created_by TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS developer_ad_images (
+                        id TEXT PRIMARY KEY, media_type TEXT NOT NULL, data BYTEA NOT NULL,
+                        created_at BIGINT NOT NULL, created_by TEXT NOT NULL
+                    );
                     CREATE INDEX IF NOT EXISTS minute_ledger_user_index ON minute_ledger (user_id);
                     CREATE INDEX IF NOT EXISTS minute_ledger_at_index ON minute_ledger (at);
                     CREATE INDEX IF NOT EXISTS job_diagnostics_user_index ON job_diagnostics (user_id);
@@ -302,6 +310,21 @@ class Billing:
                     ends_at INTEGER,
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL,
+                    created_by TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS developer_ads (
+                    id TEXT PRIMARY KEY,
+                    content TEXT NOT NULL,
+                    ended_at INTEGER,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    created_by TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS developer_ad_images (
+                    id TEXT PRIMARY KEY,
+                    media_type TEXT NOT NULL,
+                    data BLOB NOT NULL,
+                    created_at INTEGER NOT NULL,
                     created_by TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS minute_ledger_user_index ON minute_ledger (user_id);
@@ -1433,6 +1456,95 @@ class Billing:
                 _log_admin_action(connection, actor, "announce.end", announcement_id, None, reason)
             return bool(ended)
 
+    def developer_ads(self, ended: bool = False) -> list[dict]:
+        """Developer ad rows, newest first; see app.developer_ads. Without
+        ended, only those not ended, for the API."""
+        query = "SELECT * FROM developer_ads"
+        if not ended:
+            query += " WHERE ended_at IS NULL"
+        return [dict(row) for row in self.read(query + " ORDER BY created_at DESC, id")]
+
+    def save_developer_ad(
+        self,
+        row: dict,
+        images: list[tuple[str, str, bytes]],
+        actor: str,
+        detail: str,
+        reason: str | None,
+        replace: bool,
+        max_stored: int,
+        max_active: int,
+        max_images: int = 300,
+    ) -> bool:
+        """Add the ad row, from app.developer_ads.to_row, with the images
+        (ID, media type, bytes) it brings that are not stored yet, and its
+        audit entry, in one transaction. replace overwrites the ad with that
+        ID, and shows it again if it had ended. Returns whether one was
+        replaced; ValueError when that is refused."""
+        now = int(time.time())
+        with self._connect() as connection:
+            self._begin_write(connection)
+            existing = connection.execute("SELECT ended_at FROM developer_ads WHERE id = ?", (row["id"],)).fetchone()
+            if existing is not None and not replace:
+                raise ValueError(f"An ad {row['id']} exists; replace it, or choose another ID")
+            active = connection.execute(
+                "SELECT COUNT(*) AS count FROM developer_ads WHERE ended_at IS NULL AND id != ?", (row["id"],)
+            ).fetchone()["count"]
+            if active >= max_active:
+                raise ValueError(f"There are {active} ads shown, the most; end one first")
+            if existing is None:
+                count = connection.execute("SELECT COUNT(*) AS count FROM developer_ads").fetchone()["count"]
+                if count >= max_stored:
+                    raise ValueError(f"There are {count} ads, the most kept; replace an ended one instead")
+                connection.execute(
+                    "INSERT INTO developer_ads (id, content, ended_at, created_at, updated_at, created_by) "
+                    "VALUES (?, ?, NULL, ?, ?, ?)",
+                    (row["id"], row["content"], now, now, actor),
+                )
+            else:
+                connection.execute(
+                    "UPDATE developer_ads SET content = ?, ended_at = NULL, updated_at = ? WHERE id = ?",
+                    (row["content"], now, row["id"]),
+                )
+            new = [image for image in images if connection.execute(
+                "SELECT 1 FROM developer_ad_images WHERE id = ?", (image[0],)
+            ).fetchone() is None]
+            stored = connection.execute("SELECT COUNT(*) AS count FROM developer_ad_images").fetchone()["count"]
+            if new and stored + len(new) > max_images:
+                raise ValueError(f"There are {stored} ad images, the most kept; use stored ones again")
+            for image_id, media_type, data in new:
+                connection.execute(
+                    "INSERT INTO developer_ad_images (id, media_type, data, created_at, created_by) VALUES (?, ?, ?, ?, ?)",
+                    (image_id, media_type, data, now, actor),
+                )
+            _log_admin_action(connection, actor, "ads.replace" if existing else "ads.add", row["id"], detail, reason)
+            return existing is not None
+
+    def end_developer_ad(self, ad_id: str, actor: str, reason: str | None) -> bool:
+        """Stop showing an ad, with its audit entry; it is kept, so it can be
+        replaced later. Returns False if it had already ended or is unknown."""
+        now = int(time.time())
+        with self._connect() as connection:
+            self._begin_write(connection)
+            ended = connection.execute(
+                "UPDATE developer_ads SET ended_at = ?, updated_at = ? WHERE id = ? AND ended_at IS NULL", (now, now, ad_id)
+            ).rowcount
+            if ended:
+                _log_admin_action(connection, actor, "ads.end", ad_id, None, reason)
+            return bool(ended)
+
+    def developer_ad_image_ids(self, image_ids: list[str]) -> set[str]:
+        """Which of these images are stored."""
+        if not image_ids:
+            return set()
+        marks = ", ".join("?" for _ in image_ids)
+        return {row["id"] for row in self.read(f"SELECT id FROM developer_ad_images WHERE id IN ({marks})", tuple(image_ids))}
+
+    def developer_ad_image(self, image_id: str) -> tuple[str, bytes] | None:
+        """(media type, bytes) of a stored image."""
+        rows = self.read("SELECT media_type, data FROM developer_ad_images WHERE id = ?", (image_id,))
+        return (rows[0]["media_type"], bytes(rows[0]["data"])) if rows else None
+
     def read(self, query: str, parameters: tuple = ()) -> list[sqlite3.Row]:
         """Rows of a query, for the admin commands' reports. It runs in a
         read-only transaction, so the database refuses any change."""
@@ -1659,7 +1771,7 @@ ADMIN_WEB_ROLES = {"read-only": "admin-read-only", "read-write": "admin-read-wri
 ADMIN_WEB_SECRETS = "admin-web"
 # What each mode's role may write, beyond reading. Read-only adds only audit
 # entries and lowerings of its own access. Read-write may also cancel jobs and
-# change balances by hand, and add or end announcements: never delete
+# change balances by hand, add or end announcements and developer ads: never delete
 # anything, create users, or touch purchases, which stay with the API and the
 # command line.
 ADMIN_WEB_WRITES = {
@@ -1668,6 +1780,9 @@ ADMIN_WEB_WRITES = {
         "admin_actions": "INSERT",
         "admin_web_caps": "INSERT",
         "announcements": "INSERT, UPDATE (content, starts_at, ends_at, updated_at)",
+        # Developer ads are ended, never deleted; images are only added.
+        "developer_ads": "INSERT, UPDATE (content, ended_at, updated_at)",
+        "developer_ad_images": "INSERT",
         # monthly_minutes only to settle the jobs it cancels; developer to
         # make an account a developer's, or end that.
         "users": "UPDATE (minutes, monthly_minutes, developer)",
