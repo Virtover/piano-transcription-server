@@ -194,6 +194,9 @@ class ServerInfoResponse(BaseModel):
     # a completed piano job listing only raw may still get them shortly after
     # (from a RunPod endpoint on an older image). Older servers: false.
     piano_levels: bool = False
+    # Whether POST /api/sheet-music makes sheet music of a MIDI file. Older
+    # servers: false.
+    sheet_music: bool = False
     # Subscription plans, lowest level first; only when billing is enabled.
     subscriptions: list[SubscriptionOffer] | None = None
     # Given once to each new account; only when billing is enabled.
@@ -490,6 +493,7 @@ def server_info() -> ServerInfoResponse:
         arrangement=False,
         trimming=True,
         piano_levels=True,
+        sheet_music=True,
     )
     # Always present, null when nothing is planned.
     notice = maintenance.current(redis)

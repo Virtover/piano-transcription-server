@@ -41,6 +41,7 @@ python scripts/kube.py restart 5m                               # server.py's an
 | `app/cluster.py`, `docs/cluster.md` | A home cluster: the hub and its nodes, their switches and status, the settings nodes take from the hub, public addresses, billing nodes leave to the hub |
 | `app/worker/supervisor.py`, `app/worker/load.py` | With Compose: Dramatiq as children, by the cluster's switches; how busy the device is, for placing jobs |
 | `app/worker/places.py` | Places on a device's models: a job holds one until its model step ends, and the worker has twice as many threads on a GPU |
+| `app/sheet_music.py`, `app/api/routes/sheet_music.py` | Sheet music of any MIDI file (`POST /api/sheet-music`): bars from the tempo map, a sixteenth grid, two staves, the score as JSON for the app or MusicXML; bounded for untrusted files |
 | `app/video_check.py` | Reading a video's length with yt-dlp, by the API or, while a site refuses the hub's address, by a node |
 | `docker-compose.hub.yml`, `docker-compose.node.yml`, `scripts/nodes.py`, `redis/node.acl` | The hub's published services; a node's worker; the host side of hub setup, invites, and join; a node's Redis rules |
 | `docker-compose.cpu.yml` | The worker without a GPU, on a machine without one (a VPS hub): `WORKER_PROCESSOR=cpu` in `.env`, which `scripts/server.py` detects once and keeps `COMPOSE_FILE` in step with |
@@ -53,6 +54,7 @@ python scripts/kube.py restart 5m                               # server.py's an
 | `app/disk.py` | `MIN_FREE_DISK_GIB`: jobs wait for disk room, a job whose disk filled up is tried once more, the API refuses submissions while the disk is full, and warns while it is low |
 | `dettato_cpu/` | `server.cpp`, the dettato.cpp tool CPU workers run, built in `Dockerfile.worker`'s `dettato-cpp` stage |
 | `app/transcription/budget.py` | The per-device memory budget that piano and ensemble steps share |
+| `app/developer_ads.py`, `app/admin/ads.py` | Developer ads: made-up full-screen ads only developers' apps show when idle; texts, font, colours, the app's drawing or up to six images (stored by SHA-256 in the billing database); stored from the admin web page, read by `GET /api/developer/ads` |
 | `app/announcements.py` | Announcements for the apps: checks, who sees which, and the API's cache; written by `app/admin/announce.py` and the admin web page, read by `app/api/routes/announcements.py` |
 | `app/billing.py` | Billing database (PostgreSQL; SQLite only for legacy installs), also job diagnostics |
 | `app/stripe_billing.py`, `app/api/routes/stripe.py` | Stripe: checkouts, the portal, webhooks, and the sync that makes up for missed ones; gives only what it read from Stripe as paid |

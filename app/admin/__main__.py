@@ -23,8 +23,8 @@ import sys
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
-from app import announcements, e2e
-from app.admin import announce, audit, jobs, limits, nodes, report, status, users, web
+from app import announcements, developer_ads, e2e
+from app.admin import ads, announce, audit, jobs, limits, nodes, report, status, users, web
 from app.admin.common import AdminError, default_actor
 
 # Errors that mean a service is not reachable, not a fault of the command.
@@ -182,6 +182,23 @@ def parser() -> argparse.ArgumentParser:
     command = announce_actions.add_parser("end", parents=[changes, asks], help="stop showing an announcement; it is kept, ended")
     command.add_argument("id")
     command.set_defaults(run=announce.run_end)
+
+    ad_commands = commands.add_parser("ads", parents=[reads], help="the made-up ads developers' apps show when idle; add or end one")
+    ad_commands.add_argument("--all", action="store_true", help="also those that have ended")
+    ad_commands.set_defaults(run=ads.run_list)
+    ad_actions = ad_commands.add_subparsers(dest="action")
+    command = ad_actions.add_parser("add", parents=[changes, asks], help="store an ad with the app's drawings; images only from the admin web page")
+    command.add_argument("id", nargs="?", help="a short name; made from the product if left out")
+    for name, length in developer_ads.LENGTHS.items():
+        command.add_argument(f"--{name}", required=True, help=f"at most {length} characters" + ("; \n starts a new line" if name == "body" else ""))
+    command.add_argument("--font", choices=developer_ads.FONTS, default="random", help="default: random")
+    command.add_argument("--art", choices=developer_ads.ARTS, default="random", help="the app's drawing for its banner; default: random")
+    command.add_argument("--colors", nargs=2, metavar="#RRGGBB", help="the banner's two colours; random if left out")
+    command.add_argument("--replace", action="store_true", help="overwrite the ad with this ID, and show it again if it ended")
+    command.set_defaults(run=ads.run_add)
+    command = ad_actions.add_parser("end", parents=[changes, asks], help="stop showing an ad; it is kept, ended")
+    command.add_argument("id")
+    command.set_defaults(run=ads.run_end)
 
     node_commands = commands.add_parser("nodes", parents=[reads], help="a home cluster's devices; switch them and their tasks")
     node_commands.set_defaults(run=nodes.run_list)

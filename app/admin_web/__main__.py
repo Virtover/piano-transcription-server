@@ -31,10 +31,13 @@ DATABASE_PROBES = {
         "UPDATE billing_state SET value = value WHERE false",
         "UPDATE users SET minutes = minutes WHERE false",
         "UPDATE users SET developer = developer WHERE false",
+        "UPDATE developer_ads SET content = content WHERE false",
     ],
     "read-write": [
         "UPDATE billing_state SET value = value WHERE false",
         "DELETE FROM users WHERE false",
+        # An image is named by its hash: once stored, it never changes.
+        "UPDATE developer_ad_images SET data = data WHERE false",
     ],
 }
 

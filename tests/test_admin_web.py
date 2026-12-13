@@ -4,6 +4,7 @@ which can only go down and is hard to do by accident."""
 
 import base64
 import datetime
+import hashlib
 import json
 import re
 import time
@@ -492,10 +493,11 @@ def test_credentials_that_may_write_are_refused(api_context):
     # PostgreSQL would.
     problems = least_privilege_problems("read-only")
 
-    assert len(problems) == 5
+    assert len(problems) == 6
     assert all("admin-read-only" in problem for problem in problems)
     assert any("SET developer" in problem for problem in problems)
-    assert len(least_privilege_problems("read-write")) == 3
+    assert any("UPDATE developer_ads" in problem for problem in problems)
+    assert len(least_privilege_problems("read-write")) == 4
     assert not tasks.redis.exists("controls:admin_web_probe")
 
 
@@ -1170,3 +1172,82 @@ def test_without_an_id_the_page_gets_one_from_the_title_numbered_when_taken(writ
     assert second["plan"]["id"] == "update-the-app-another-way-2" and second["plan"]["replaces"] is False
     assert apply(client, second).status_code == 200
     assert act(client, "announce.add", {**args, "replace": True}).json()["detail"] == "Replacing needs the announcement's ID"
+
+
+# --- Developer ads -----------------------------------------------------------------
+
+AD_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 30
+
+
+def ad_args(**changes):
+    args = {"product": "Lonely Piano Rescue", "headline": "88 keys, 0 visitors", "body": "Adopt it today",
+            "cta": "Adopt", "font": "serif", "art": "random", "colors": None,
+            "images": [base64.b64encode(AD_PNG).decode()]}
+    args.update(changes)
+    return args
+
+
+def test_a_developer_ad_is_stored_from_the_page_with_its_images(writable):
+    client, _, billing = writable
+
+    planned = act(client, "ads.add", ad_args()).json()
+    assert not planned["serious"] and planned["plan"]["id"] == "lonely-piano-rescue"
+    assert planned["plan"]["new_images"][0] == {"id": hashlib.sha256(AD_PNG).hexdigest(), "media_type": "image/png", "bytes": len(AD_PNG)}
+    # The plan shows sizes, never the images themselves.
+    assert "iVBOR" not in json.dumps(planned)
+    assert billing.developer_ads() == []
+
+    assert apply(client, planned).status_code == 200
+    [listed] = client.get("/api/ads", headers=signed_in()).json()
+    assert listed["state"] == "shown" and listed["font"] == "serif"
+    image = client.get(f"/api/ads/images/{listed['images'][0]}", headers=signed_in())
+    assert image.content == AD_PNG and image.headers["content-type"] == "image/png"
+    assert "blob:" in image.headers["content-security-policy"]
+    assert audit_rows(billing)[-1]["action"] == "ads.add"
+
+    # Replaced keeping its image, then ended.
+    replaced = act(client, "ads.add", ad_args(id=listed["id"], replace=True, images=[], keep_images=listed["images"], headline="Still lonely")).json()
+    assert replaced["plan"]["replaces"] and replaced["plan"]["new_images"] == []
+    assert apply(client, replaced).status_code == 200
+    assert apply(client, act(client, "ads.end", {"id": listed["id"]}).json()).status_code == 200
+    assert client.get("/api/ads", headers=signed_in()).json() == []
+    assert client.get("/api/ads?ended=true", headers=signed_in()).json()[0]["headline"] == "Still lonely"
+
+
+@pytest.mark.parametrize("change, problem", [
+    ({"images": ["not base64!"]}, "not base64"),
+    ({"images": [base64.b64encode(b"<svg/>").decode()]}, "PNG, JPEG"),
+    ({"images": [base64.b64encode(AD_PNG).decode()] * 7}, "at most 6"),
+    ({"font": "papyrus"}, "font is one of"),
+])
+def test_a_bad_developer_ad_is_refused_before_review(writable, change, problem):
+    client, _, _ = writable
+    response = act(client, "ads.add", ad_args(**change))
+    assert response.status_code == 400 and problem in response.json()["detail"]
+
+
+def test_read_only_shows_developer_ads_but_cannot_store_them(page):
+    client, _, _ = page
+    assert client.get("/api/ads", headers=signed_in()).json() == []
+    assert "ads.add" not in client.get("/api/me", headers=signed_in()).json()["actions"]
+
+
+def test_a_request_too_large_or_without_its_length_is_refused_before_it_is_read(writable):
+    client, _, _ = writable
+    huge = client.post("/api/actions/plan", headers={**changing(), "content-type": "application/json",
+                                                       "content-length": str(server.MAX_BODY_BYTES + 1)}, content=b"{}")
+    assert huge.status_code == 413
+
+    def chunks():
+        yield b'{"action": "limits.resume", "args": {}}'
+    assert client.post("/api/actions/plan", headers={**changing(), "content-type": "application/json"}, content=chunks()).status_code == 411
+
+
+def test_reviews_with_images_are_limited(writable, monkeypatch):
+    client, _, _ = writable
+    monkeypatch.setattr(server, "UPLOADS_PER_HOUR", 2)
+    big = base64.b64encode(AD_PNG + b"\x00" * 300_000).decode()
+    statuses = [act(client, "ads.add", ad_args(images=[big])).status_code for _ in range(3)]
+    assert statuses == [200, 200, 429]
+    # Small changes are not counted.
+    assert act(client, "ads.add", ad_args()).status_code == 200

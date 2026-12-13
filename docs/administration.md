@@ -223,6 +223,23 @@ Announcements are rows of the `announcements` table in the billing database, eac
 * **A clock set back**, as after a power cut on a machine that did not sync its time, never hides an announcement as not started yet: the API takes the time as at least that of the latest change to an announcement, and logs that the clock is behind. A clock running ahead ends announcements early; keep the server's time synchronized.
 * A change from the admin web page that seems to fail after **Confirm**, for example because the connection dropped, may have been made: check the list before making it again.
 
+## 📺 Developer ads
+
+Made-up full-screen ads for [developers' accounts](#-users) only: at random moments, one to five minutes of time in the app apart (never while a song plays), their app shows one of its own or one of these. Apps read them from [`GET /api/developer/ads`](api.md#-billing-endpoints) when they start, when the account becomes a developer's, and on return to the app at most every 10 minutes.
+
+```shell
+python scripts/admin.py ads
+python scripts/admin.py ads add --product "Developer Fuel" --headline "Running low on you?" --body "One cup and you're back" --cta Refuel --art coffee --font cursive
+python scripts/admin.py ads end developer-fuel
+python scripts/admin.py ads --all
+```
+
+* **`ads`** lists those shown; `--all` also lists ended ones.
+* **`add`** stores an ad with the app's own drawings (`--art`, `random` by default), a `--font` (`random` by default), and `--colors` (two `#rrggbb`, random if left out). The ID is made from the product, like an announcement's; `--replace` overwrites the ad with that ID, and shows it again if it had ended. Images are added only on the page: this command runs in the API's container, which sees no files of the host.
+* **`end`** stops showing one. It is kept, with its images, so it can be shown again with **Show again** on the page or `--replace`.
+
+In read-write mode, **Developer ads → New ad** on the [admin web page](#-admin-web-page) opens the editor, with a preview as the app lays it out: the texts, a font, **🎲 Random font and drawing**, the banner's colours (random each time, or two chosen, with **🎲 Shuffle**), and up to six images (PNG, JPEG, WebP, or GIF, at most 1 MiB each), which the app shows in turn; with none, it draws the chosen drawing. Editing an ad keeps or drops its stored images and adds new ones. An image is recognised by its first bytes, never by its name, and stored once by the SHA-256 of its bytes in the `developer_ad_images` table; ads are rows of `developer_ads`, each saved with its audit entry. Texts are checked like announcements', so no control or invisible character can hide or reorder what is shown. At most 30 are shown at once, 200 are kept in all, and 300 images: an image is never changed or deleted, so it is used again rather than uploaded anew. The page refuses a request over 10 MiB or without its length before reading it, and allows each administrator 20 reviews with images an hour, as each waits in Redis until confirmed. Apps read no more than 256 KiB of the list, 30 ads, and 6 images of 1 MiB each, checked against their SHA-256, whatever server they use.
+
 ## 🧪 End-to-end checks
 
 `python scripts/admin.py e2e` runs real, unbilled test jobs on the server's workers, nodes, or RunPod (`--backend`) and checks what their MIDI holds. It exits with code 1 when a check fails. See [End-to-end checks on a running server](testing.md#-end-to-end-checks-on-a-running-server).
@@ -249,7 +266,7 @@ The charts are drawn from what the server already keeps (balance changes, and jo
 
 * **`disabled`** (the default): the service does not start.
 * **`read-only`**: the page shows everything above. It adds only two kinds of entries to the audit log: who opened which account, and who lowered the page's access.
-* **`read-write`**: the page can also cancel a job, with or without a refund; add or take away minutes, at most 600 at once; give every account minutes, at most 120 each, after typing `give <minutes> to all`, and undo such a grant from the list under **Users**; make an account a developer's, or end that; pause and resume submissions; turn video links off and on; accept a video site again; block and unblock a user; change the per-user limit; and publish, replace, and end [announcements](#-announcements), with translations. Each change goes through the same functions as the command line, so it is checked, charged, and written to the audit log the same way. Queueing a job again and deleting an account stay on the command line: the first downloads from a video site and writes job files, which the page's service may not, and the second cannot be undone.
+* **`read-write`**: the page can also cancel a job, with or without a refund; add or take away minutes, at most 600 at once; give every account minutes, at most 120 each, after typing `give <minutes> to all`, and undo such a grant from the list under **Users**; make an account a developer's, or end that; pause and resume submissions; turn video links off and on; accept a video site again; block and unblock a user; change the per-user limit; publish, replace, and end [announcements](#-announcements), with translations; and store, edit, and end [developer ads](#-developer-ads), with their images. Each change goes through the same functions as the command line, so it is checked, charged, and written to the audit log the same way. Queueing a job again and deleting an account stay on the command line: the first downloads from a video site and writes job files, which the page's service may not, and the second cannot be undone.
 
 ### Making a change from the page
 
@@ -258,7 +275,7 @@ Every change takes two steps. First you give a reason (required to cancel, chang
 ### How it is protected
 
 * **Two locks.** Cloudflare Access signs you in before a request reaches the server. The page then checks the token Access adds to every request: Cloudflare's signature, your team, the Access application, its lifetime, and that the address is in `ADMIN_WEB_EMAILS`. Either lock alone keeps strangers out, so a mistake in Access does not open the page, and a program on the server's internal network cannot pretend to be Cloudflare.
-* **Its own credentials, one pair per mode.** The service signs in to Redis and PostgreSQL as `admin-<mode>`, and gets only that mode's passwords. `admin-read-only` may read only the keys the page shows, and every table except purchase and subscription tokens, and add rows only to the audit log and to the page's own lowerings. `admin-read-write` may also write jobs, limits, and video sites' state in Redis, and change balances and reservations, record jobs, and add and end announcements in PostgreSQL; it can still not delete anything, create accounts, touch purchases, or write the queues. Before it serves anything, the service tries changes its mode must be refused, including read-write's changes in read-only mode, and stops if one is accepted. It gets no other secret, cannot write files, and publishes no port.
+* **Its own credentials, one pair per mode.** The service signs in to Redis and PostgreSQL as `admin-<mode>`, and gets only that mode's passwords. `admin-read-only` may read only the keys the page shows, and every table except purchase and subscription tokens, and add rows only to the audit log and to the page's own lowerings. `admin-read-write` may also write jobs, limits, and video sites' state in Redis, and change balances and reservations, record jobs, add and end announcements, and add and end developer ads and add their images in PostgreSQL; it can still not delete anything, create accounts, touch purchases, or write the queues. Before it serves anything, the service tries changes its mode must be refused, including read-write's changes in read-only mode, and stops if one is accepted. It gets no other secret, cannot write files, and publishes no port.
 * **In the browser.** The page loads nothing from elsewhere, cannot be shown inside another site, is never cached, and shows text from users only as text. It accepts a change only as JSON from its own address.
 * **Opening an account** is written to the audit log first; if that fails, nothing is shown.
 
@@ -308,9 +325,9 @@ To turn the page off at once on the server, stop the service with `docker compos
 
 Each command is a data function in `app/admin/` that returns plain data, with the command line printing it. Another tool, such as an admin web page, calls the same functions, so it behaves exactly like the commands, including the audit log:
 
-* Reading: `status.collect()`, `jobs.list_jobs()`, `jobs.job_details()`, `users.account()`, `users.find()`, `report.billing_report()`, `limits.current()`, `announce.listing()`, and `audit.entries()`.
-* Changing: `jobs.cancel()`, `jobs.requeue()`, `users.credit()`, `users.delete()`, the functions in `limits`, and `announce.add()` and `announce.end()`, with `announce.build()` to check an announcement first. Each takes the actor and a reason for the audit log. The reason is required by `jobs.cancel()`, `jobs.requeue()`, `users.credit()`, `users.delete()`, and `limits.block()`, and refused if it contains an email address.
-* Confirming: `jobs.cancel_plan()`, `jobs.requeue_plan()`, `users.credit_plan()`, `users.delete_plan()`, `announce.add_plan()`, and `announce.end_plan()` return what the matching change would do and change nothing. Show it before asking.
+* Reading: `status.collect()`, `jobs.list_jobs()`, `jobs.job_details()`, `users.account()`, `users.find()`, `report.billing_report()`, `limits.current()`, `announce.listing()`, `ads.listing()`, and `audit.entries()`.
+* Changing: `jobs.cancel()`, `jobs.requeue()`, `users.credit()`, `users.delete()`, the functions in `limits`, `announce.add()` and `announce.end()`, with `announce.build()` to check an announcement first, and `ads.add()` and `ads.end()`, with `ads.build()`. Each takes the actor and a reason for the audit log. The reason is required by `jobs.cancel()`, `jobs.requeue()`, `users.credit()`, `users.delete()`, and `limits.block()`, and refused if it contains an email address.
+* Confirming: `jobs.cancel_plan()`, `jobs.requeue_plan()`, `users.credit_plan()`, `users.delete_plan()`, `announce.add_plan()`, `announce.end_plan()`, `ads.add_plan()`, and `ads.end_plan()` return what the matching change would do and change nothing. Show it before asking.
 
 A function that cannot do what was asked raises `AdminError` (in `app.admin.common`) with a message for the operator. Durations are in seconds. The functions need the billing database and Redis, so they run in the API container.
 
@@ -321,5 +338,6 @@ Three tables of the billing database support these commands:
 * **`minute_ledger`**: every change to a balance, with its kind (purchase, free grant, use, expired monthly minutes, voided purchase, change by hand), its pool (`paid` or `monthly`; each pool adds up to that balance), the minutes, the time, and a note: the order ID, the job ID, or the reason given.
 * **`admin_actions`**: the audit log.
 * **`announcements`**: the [announcements](#-announcements), ended ones included, with who added each and when.
+* **`developer_ads`** and **`developer_ad_images`**: the [developer ads](#-developer-ads), ended ones included, and their images, by the SHA-256 of their bytes.
 
 When an account is deleted, its ledger entries are kept without the user, so totals stay right, like its purchases. Audit entries about it, including the deletion, name it by a hash of its ID instead of the ID. Reasons are kept as written, so do not put an email address in one.

@@ -35,6 +35,7 @@ const ICONS = {
   cloud: ["M17.5 19a4.5 4.5 0 1 0-1.4-8.8A7 7 0 1 0 4 15.5 3.5 3.5 0 0 0 7.5 19z"],
   empty: ["M22 12h-6l-2 3h-4l-2-3H2", "M5.5 5h13l3.5 7v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6z"],
   announce: ["M3 11v2a1 1 0 0 0 1 1h2l5 4V6l-5 4H4a1 1 0 0 0-1 1z", "M15 9a3 3 0 0 1 0 6", "M18 6a7 7 0 0 1 0 12"],
+  ads: ["M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z", "m3 16 5-5 4 4 3-3 6 6", "M15.5 9.5h.01"],
 };
 
 let me = null;
@@ -498,6 +499,14 @@ function planSummary(action, plan) {
       facts([["ID", plan.id], ["Severity", badge(plan.severity, SEVERITY_KIND[plan.severity])], ["For", plan.audience],
         ["When", windowText(plan)], ["Link", plan.link], ["Languages", plan.languages.join(", ")],
         ["Users can hide it", plan.dismissible ? "yes" : "no"]]));
+  }
+  if (action === "ads.add") {
+    const images = [...plan.images.filter((id) => !plan.new_images.some((image) => image.id === id)).map(adImageUrl)];
+    return el("div", { class: "change-summary" },
+      plan.replaces ? alertBox("warn", `Replaces the ad ${plan.id}`) : null,
+      adPreview(plan, images),
+      facts([["ID", plan.id], ["Images", plural(plan.images.length, "image", "images")],
+        ["New images", plan.new_images.length ? plan.new_images.map((image) => `${image.media_type.replace("image/", "")}, ${bytes(image.bytes)}`).join("; ") : "none"]]));
   }
   if (action === "job.cancel") {
     const charge = !plan.billed ? "nothing (billing is off)" : plan.refund ? "nothing (refund)" : `${fmt(plan.charge)} of ${fmt(plan.full_cost)} minutes`;
@@ -1875,6 +1884,251 @@ async function announcementsView() {
       : el("section", { class: "card" }, emptyState(announcementTab === "ended" ? "No announcement has ended yet" : "Nothing is announced", "announce")));
 }
 
+// --- Developer ads -----------------------------------------------------------------------------------
+// The made-up ads developers' apps show at random moments (app/developer_ads.py).
+// Limits and choices as the server checks them.
+
+const AD_LENGTHS = { product: 40, headline: 80, body: 300, cta: 24 };
+const AD_MAX_IMAGES = 6;
+const AD_IMAGE_BYTES = 1024 * 1024;
+const AD_IMAGE_TYPES = "image/png,image/jpeg,image/webp,image/gif";
+const AD_FONTS = [["random", "Random"], ["display", "Display (Commissioner)"], ["letter", "Letter (Lora)"], ["sans", "Sans"],
+  ["serif", "Serif"], ["mono", "Monospace"], ["cursive", "Cursive"]];
+const AD_ARTS = [["random", "Random drawing"], ["lonely_piano", "Lonely piano"], ["whole_rest", "Whole rest"], ["server_log", "Server log"],
+  ["gpu_album", "GPU album"], ["statue", "Trophy"], ["metronome", "Metronome"], ["spin_class", "Maxwell spinning"],
+  ["newspaper", "Newspaper"], ["coffee", "Coffee"], ["prize", "Prize: gift, confetti, coins"]];
+const AD_ART_EMOJI = { random: "🎲", lonely_piano: "🎹", whole_rest: "𝄻", server_log: "🖥", gpu_album: "💿", statue: "🏆",
+  metronome: "⏱", spin_class: "🐈‍⬛", newspaper: "📰", coffee: "☕", prize: "🎁" };
+// Close to the app's own font for each, in this browser.
+const AD_FONT_CLASS = { random: "adf-random", display: "adf-display", letter: "adf-letter", sans: "adf-sans", serif: "adf-serif",
+  mono: "adf-mono", cursive: "adf-cursive" };
+const AD_PALETTES = [["#3a6ff7", "#8a4dff"], ["#0f9d8a", "#46d38c"], ["#e0a800", "#ff7a00"], ["#d94848", "#8e2de2"],
+  ["#1b1f2a", "#3b4660"], ["#76b82a", "#2e7d32"], ["#6f4e37", "#c08552"], ["#ff5a8a", "#ffb443"], ["#00b4d8", "#0077b6"]];
+
+function randomOf(list) {
+  return list[Math.floor(Math.random() * list.length)];
+}
+
+function adImageUrl(id) {
+  return `/api/ads/images/${id}`;
+}
+
+// The ad as the app lays it out: AD badge, banner, product, headline, body, button.
+// images are URLs; colors null means random, shown as a neutral banner.
+function adPreview(ad, images) {
+  const colors = ad.colors || ["#4a4f63", "#22252f"];
+  const banner = el("div", { class: "ad-banner" });
+  if (images.length) {
+    const picture = el("img", { src: images[0], alt: "" });
+    banner.append(picture);
+    if (images.length > 1) {
+      let index = 0;
+      const timer = setInterval(() => {
+        if (!picture.isConnected) { clearInterval(timer); return; }
+        index = (index + 1) % images.length;
+        picture.src = images[index];
+      }, 2500);
+      banner.append(el("span", { class: "ad-count", text: `${images.length} images, in turn` }));
+    }
+  } else {
+    banner.append(el("span", { class: "ad-art", text: AD_ART_EMOJI[ad.art] || "🎲" }),
+      el("span", { class: "ad-art-name", text: (AD_ARTS.find(([value]) => value === ad.art) || AD_ARTS[0])[1] }));
+  }
+  const preview = el("div", { class: `ad-preview ${AD_FONT_CLASS[ad.font] || ""}` },
+    el("div", { class: "ad-top" }, el("span", { class: "ad-badge", text: "AD" }), el("span", { text: "Sponsored by Maxwell" }),
+      el("span", { class: "ad-skip", text: "Skip ad ›" })),
+    banner,
+    el("div", { class: "ad-text" },
+      el("small", { text: (ad.product || "Product").toUpperCase() }),
+      el("strong", { text: ad.headline || "Headline" }),
+      el("p", { text: ad.body || "What it says" }),
+      el("span", { class: "ad-cta", text: ad.cta || "Button" })),
+    ad.colors ? null : el("span", { class: "pw-hint", text: "Random colours: the app picks a pair each time" }));
+  // Colours come from checked #rrggbb values, as CSS custom properties: no inline style text.
+  preview.style.setProperty("--ad-a", colors[0]);
+  preview.style.setProperty("--ad-b", colors[1]);
+  return preview;
+}
+
+function endAd(id) {
+  change("ads.end", { id }, { title: `End ${id}`, after: () => open("ads") });
+}
+
+function adRow(item) {
+  if (item.state === "invalid") {
+    return el("section", { class: "card ad-row" }, alertBox("bad", `${item.id} no longer passes the checks and is not shown; replace or end it`),
+      canChange("ads.end") ? qbtn("End", "c-red", () => endAd(item.id)) : null);
+  }
+  const live = item.state === "shown";
+  return el("section", { class: "card ad-row" },
+    adPreview(item, item.images.map(adImageUrl)),
+    el("div", { class: "ad-row-side" },
+      el("div", {}, badge(live ? "shown" : "ended", live ? "good" : "quiet"), " ", el("span", { class: "mono", text: item.id })),
+      facts([["Font", (AD_FONTS.find(([value]) => value === item.font) || [null, item.font])[1]],
+        ["Banner", item.images.length ? plural(item.images.length, "image", "images") : (AD_ARTS.find(([value]) => value === item.art) || [null, item.art])[1]],
+        ["Colours", item.colors ? item.colors.join(" → ") : "random"],
+        ["Changed", item.updated_at ? when(item.updated_at) : "–"]]),
+      el("div", { class: "toolbar" },
+        canChange("ads.add") ? qbtn(live ? "Edit" : "Show again", "c-gold", () => adEditor(item, true)) : null,
+        live && canChange("ads.end") ? qbtn("End", "c-red", () => endAd(item.id)) : null)));
+}
+
+function readAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",", 2)[1]);
+    reader.onerror = () => reject(new Error(`Cannot read ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
+// A new ad, or with replacing, the ad item edited: its stored images can be
+// kept or dropped, and new ones added, up to AD_MAX_IMAGES in all.
+function adEditor(item = {}, replacing = false) {
+  const modal = openModal({ title: replacing ? `Edit ${item.id}` : "New developer ad", wide: true });
+  const state = {
+    product: item.product || "", headline: item.headline || "", body: item.body || "", cta: item.cta || "",
+    font: item.font || "random", art: item.art || "random", colors: item.colors || null,
+    keep: [...(item.images || [])], uploads: [...(item.uploads || [])],
+  };
+  const preview = el("div", { class: "ad-editor-preview" });
+  const images = el("div", { class: "ad-images" });
+  const message = el("div");
+  const textInputs = {};
+
+  const showPreview = () => fill(preview, el("span", { class: "pw-label", text: "Preview" }),
+    adPreview(state, [...state.keep.map(adImageUrl), ...state.uploads.map((upload) => upload.url)]));
+  const showImages = () => {
+    const total = state.keep.length + state.uploads.length;
+    fill(images,
+      state.keep.map((id) => el("div", { class: "ad-thumb" }, el("img", { src: adImageUrl(id), alt: "" }),
+        el("button", { type: "button", class: "ad-thumb-x", "aria-label": "Remove image", text: "×", onclick: () => {
+          state.keep = state.keep.filter((kept) => kept !== id); showImages(); showPreview();
+        } }))),
+      state.uploads.map((upload) => el("div", { class: "ad-thumb new" }, el("img", { src: upload.url, alt: "" }),
+        el("button", { type: "button", class: "ad-thumb-x", "aria-label": "Remove image", text: "×", onclick: () => {
+          URL.revokeObjectURL(upload.url);
+          state.uploads = state.uploads.filter((other) => other !== upload); showImages(); showPreview();
+        } }))),
+      total < AD_MAX_IMAGES ? el("label", { class: "ad-thumb add" }, el("span", { text: "+ Add images" }), picker) : null);
+  };
+  const picker = el("input", { type: "file", accept: AD_IMAGE_TYPES, multiple: true, class: "ad-file" });
+  picker.addEventListener("change", () => {
+    const problems = [];
+    for (const file of picker.files) {
+      if (state.keep.length + state.uploads.length >= AD_MAX_IMAGES) { problems.push(`At most ${AD_MAX_IMAGES} images`); break; }
+      if (file.size > AD_IMAGE_BYTES) { problems.push(`${file.name} is over 1 MiB`); continue; }
+      if (!AD_IMAGE_TYPES.split(",").includes(file.type)) { problems.push(`${file.name} is not PNG, JPEG, WebP, or GIF`); continue; }
+      state.uploads.push({ file, url: URL.createObjectURL(file) });
+    }
+    picker.value = "";
+    fill(message, problems.length ? alertBox("warn", problems.join("; ")) : null);
+    showImages();
+    showPreview();
+  });
+
+  const text = (name, label, multiline = false) => {
+    const control = multiline
+      ? el("textarea", { class: "pw-input", rows: "4", maxlength: String(AD_LENGTHS[name]) })
+      : input({ maxlength: String(AD_LENGTHS[name]) });
+    control.value = state[name];
+    control.addEventListener("input", () => { state[name] = control.value; showPreview(); });
+    textInputs[name] = control;
+    return field(label, control, `At most ${AD_LENGTHS[name]} characters`);
+  };
+  const fontSelect = select(AD_FONTS, state.font);
+  fontSelect.addEventListener("change", () => { state.font = fontSelect.value; showPreview(); });
+  const artSelect = select(AD_ARTS, state.art);
+  artSelect.addEventListener("change", () => { state.art = artSelect.value; showPreview(); });
+
+  const colorA = el("input", { type: "color", class: "ad-color", value: (state.colors || AD_PALETTES[0])[0] });
+  const colorB = el("input", { type: "color", class: "ad-color", value: (state.colors || AD_PALETTES[0])[1] });
+  const colorRow = el("div", { class: "ad-colors" }, colorA, el("span", { text: "→" }), colorB,
+    qbtn("🎲 Shuffle", "c-grey", () => {
+      [colorA.value, colorB.value] = randomOf(AD_PALETTES);
+      state.colors = [colorA.value, colorB.value];
+      showPreview();
+    }));
+  colorRow.hidden = state.colors === null;
+  for (const picked of [colorA, colorB]) {
+    picked.addEventListener("input", () => { state.colors = [colorA.value, colorB.value]; showPreview(); });
+  }
+  const colorMode = segmented([["random", "Random each time"], ["chosen", "Chosen"]], state.colors ? "chosen" : "random", (value) => {
+    state.colors = value === "chosen" ? [colorA.value, colorB.value] : null;
+    colorRow.hidden = value !== "chosen";
+    showPreview();
+  });
+
+  const surprise = qbtn("🎲 Random font and drawing", "c-blue", () => {
+    state.font = randomOf(AD_FONTS.slice(1))[0];
+    state.art = randomOf(AD_ARTS.slice(1))[0];
+    fontSelect.value = state.font;
+    artSelect.value = state.art;
+    showPreview();
+  });
+
+  fill(modal.body, el("div", { class: "ad-editor" },
+    el("div", { class: "ad-editor-form" },
+      text("product", "Product"), text("headline", "Headline"), text("body", "Text", true), text("cta", "Button"),
+      el("div", { class: "ad-two" }, field("Font", fontSelect), field("Drawing, when there are no images", artSelect)),
+      surprise,
+      field("Banner colours", el("div", {}, colorMode, colorRow)),
+      el("div", { class: "pw-field" }, el("span", { class: "pw-label" }, `Images (${AD_MAX_IMAGES} at most, 1 MiB each)`),
+        images, el("span", { class: "pw-hint", text: "Several are shown in turn. With none, the app draws the chosen drawing." })),
+      message),
+    preview));
+  showImages();
+  showPreview();
+
+  const next = el("button", { type: "button", class: "btn gold", text: replacing ? "Save" : "Store" });
+  fill(modal.foot, el("button", { type: "button", class: "btn", text: "Cancel", onclick: modal.close }), next);
+  next.addEventListener("click", async () => {
+    next.disabled = true;
+    try {
+      const uploads = await Promise.all(state.uploads.map((upload) => readAsBase64(upload.file)));
+      const args = {
+        product: state.product, headline: state.headline, body: state.body, cta: state.cta,
+        font: state.font, art: state.art, colors: state.colors, images: uploads, keep_images: state.keep,
+        ...(replacing ? { id: item.id, replace: true } : {}),
+      };
+      modal.close();
+      change("ads.add", args, {
+        title: replacing ? `Save ${item.id}` : "Store a developer ad",
+        describe: el("p", { class: "pw-hint", text: "Only developers' accounts see it, after their app's next refresh." }),
+        after: () => open("ads"),
+        back: () => adEditor({ ...item, ...state, images: state.keep, uploads: state.uploads }, replacing),
+      });
+    } catch (error) {
+      fill(message, errorBox(error));
+      next.disabled = false;
+    }
+  });
+}
+
+let adTab = "current";
+
+async function adsView() {
+  const subtitle = "Made-up ads developers' apps show at random moments, besides their own";
+  fill(main, head("Developer ads", subtitle), skeleton());
+  let items;
+  try {
+    items = await api("/api/ads?ended=true");
+  } catch (error) {
+    fill(main, head("Developer ads", subtitle), errorBox(error));
+    return;
+  }
+  const ended = items.filter((item) => item.state === "ended");
+  const current = items.filter((item) => item.state !== "ended");
+  const shown = adTab === "ended" ? ended : current;
+  fill(main,
+    head("Developer ads", canChange("ads.add") ? subtitle : "Read-only here; store them on the server: python scripts/admin.py ads add"),
+    el("div", { class: "toolbar" },
+      segmented([["current", `Shown ${current.length}`], ["ended", `Ended ${ended.length}`]], adTab, (value) => { adTab = value; adsView(); }),
+      canChange("ads.add") ? qbtn("New ad", "c-gold", () => adEditor()) : null),
+    shown.length ? el("div", { class: "ad-list" }, shown.map(adRow))
+      : el("section", { class: "card" }, emptyState(adTab === "ended" ? "No ad has ended yet" : "No developer ads: the apps show only their own", "ads")));
+}
+
 // --- Audit -----------------------------------------------------------------------------------------
 
 async function auditView() {
@@ -1987,7 +2241,7 @@ function lowerConfirm(planned, reason) {
 
 // --- Start -------------------------------------------------------------------------------------------
 
-const VIEWS = { overview, jobs, users, billing, limits: limitsView, nodes: nodesView, announcements: announcementsView, audit: auditView, access: accessView };
+const VIEWS = { overview, jobs, users, billing, limits: limitsView, nodes: nodesView, announcements: announcementsView, ads: adsView, audit: auditView, access: accessView };
 
 // On phones the sections fold into a menu under the header.
 function showMenu(on) {

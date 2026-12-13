@@ -14,7 +14,10 @@ is another's harmonic, so a part cut in the wrong place shows in the notes.
 The jobs and their files are removed afterwards; the job list keeps them,
 titled "e2e check". Every job must also have its piano levels
 (app.variants): the distinct ones its result gives, each a MIDI file with
-notes only on the result's own ticks and the result's tempo map. See docs/testing.md.
+notes only on the result's own ticks and the result's tempo map. And the
+sheet music of every variant, made as GET /transcriptions/{id}/sheet-music
+makes it from the stored file, in both formats: the same notes as the file.
+See docs/testing.md.
 """
 
 import io
@@ -256,6 +259,7 @@ def finish(result: Result, part, length: float, deadline: float) -> None:
     job = wait_for_levels(key, min(deadline, time.time() + LEVELS_WAIT), wanted)
     check_levels(result, job, data, wanted)
     result.variants = variants.job_variants(job)
+    check_sheet_music(result, job)
 
 
 def read_variant(job_id: str, job: dict[str, str], variant: str) -> bytes:
@@ -327,6 +331,30 @@ def check_levels(result: Result, job: dict[str, str], raw: bytes, wanted: list[s
             result.problems.append(f"the {level} level lost the result's tempo map")
         if not level_starts <= starts:
             result.problems.append(f"the {level} level has notes off the result's ticks")
+
+
+def check_sheet_music(result: Result, job: dict[str, str]) -> None:
+    """Every variant's sheet music, from the file as the job's sheet music
+    route reads it: a score with the file's pitches, and a MusicXML file."""
+    import xml.etree.ElementTree as ElementTree
+
+    from app import sheet_music
+    from app.api.routes.transcriptions import variant_bytes
+
+    for variant in variants.job_variants(job):
+        try:
+            data = variant_bytes(result.job_id, job, variant)
+            score = json.loads(sheet_music.render(data, TITLE, musicxml=False))
+            xml = sheet_music.render(data, TITLE, musicxml=True)
+            ElementTree.fromstring(xml.split(b"\n", 2)[2])
+        except Exception as error:
+            result.problems.append(f"no sheet music of {variant}: {type(error).__name__}: {error}")
+            continue
+        written = {note["pitch"] for event in score["events"] for note in event.get("notes", [])}
+        played = {pitch for _, pitch in midi_notes(data)}
+        if written != played:
+            result.problems.append(f"the sheet music of {variant} has pitches {sorted(written)}, "
+                                   f"its file {sorted(played)}")
 
 
 def clean(job_id: str) -> None:

@@ -4,10 +4,11 @@ developer's in the admin web page or with `python -m app.admin user <who>
 developer on`. Nothing here names another user, a path, or a host."""
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel
 from redis import Redis
 
-from app import controls, job_limits, maintenance, metrics
+from app import controls, developer_ads, job_limits, maintenance, metrics
 from app.auth import AuthenticatedUser, current_user
 from app.billing import Billing
 from app.config import settings
@@ -87,4 +88,60 @@ def server_state(user: AuthenticatedUser = Depends(require_developer)) -> Server
         paused=controls.paused(redis) is not None,
         links_off=controls.links_off(redis) is not None,
         maintenance=notice.as_response() if notice else None,
+    )
+
+
+class DeveloperAd(BaseModel):
+    id: str
+    product: str
+    headline: str
+    body: str
+    cta: str
+    # One of developer_ads.FONTS; random lets the app choose.
+    font: str
+    # Two #rrggbb colours for the banner, or None for random ones.
+    colors: list[str] | None = None
+    # One of developer_ads.ARTS: the app's own drawing, when there are no images.
+    art: str
+    # Image IDs, shown in turn; each from GET /api/developer/ads/images/{id}.
+    images: list[str]
+
+
+class DeveloperAdsResponse(BaseModel):
+    version: int = 1
+    ads: list[DeveloperAd]
+
+
+@router.get("/ads", response_model=DeveloperAdsResponse)
+def developer_ad_list(user: AuthenticatedUser = Depends(require_developer)) -> DeveloperAdsResponse:
+    """The made-up ads a developer's app shows when idle, besides its own;
+    stored from the admin web page (app.admin.ads)."""
+    found = []
+    for row in billing.developer_ads():
+        item = developer_ads.from_row(row)
+        # One no longer valid is left out; the admin listing shows it.
+        if item is not None:
+            found.append(DeveloperAd(**{name: item[name] for name in ("id", *developer_ads.CONTENT_FIELDS)}))
+    return DeveloperAdsResponse(ads=found)
+
+
+@router.get("/ads/images/{image_id}")
+def developer_ad_image(image_id: str, user: AuthenticatedUser = Depends(require_developer)) -> Response:
+    try:
+        developer_ads.check_image_id(image_id)
+    except developer_ads.InvalidAd:
+        raise HTTPException(status_code=404, detail="No such image") from None
+    found = billing.developer_ad_image(image_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="No such image")
+    # Named by its SHA-256, so it never changes: the app keeps it.
+    return Response(
+        found[1],
+        media_type=developer_ads.image_type(found[1]),
+        headers={
+            "Cache-Control": "private, max-age=31536000, immutable",
+            # Opened in a browser, it is only ever an image: no script, no plugin, no page.
+            "Content-Security-Policy": "default-src 'none'; img-src 'self'; sandbox",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
