@@ -202,6 +202,12 @@ curl -X POST "http://localhost:8000/api/sheet-music?format=musicxml&title=Noctur
 * Each user gets one at a time and 60 in 10 minutes. Past that: `429` with `Retry-After` and `error_code` `sheet_music_busy` (one is under way) or `sheet_music_limit`. A request refused with `503` or `429` is not counted.
 * `GET /api/server-info` has `sheet_music`: `true`. Older servers answer `404`.
 
+`GET /api/transcriptions/{job_id}/sheet-music` makes the sheet music of a finished job's own MIDI file, for its owner, from the file the server keeps. It takes `variant` as `/midi` does (by default the job's default download) and `format` as above, and answers in the same way. The app fetches every level of a new song this way as it downloads it.
+
+* It is outside the user's limits above: it counts against the job instead, 48 in a day (every level in both formats, a few times over). Past that: `429` with `Retry-After` and `error_code` `sheet_music_limit`.
+* It is made on the slots of background requests, so sheet music opened now always has one. When those are taken: `503` with `Retry-After: 30`, not counted.
+* `404` for a job that is not the user's or a level it does not have (`error_code` `variant_unavailable`), `409` while the job is not completed, `422` for a level larger than 384 KB.
+
 ## 🚦 Limits
 
 The server limits how many transcriptions are in progress at once: uploading, being checked, queued, or running. When a limit is reached, new submissions get `429 Too Many Requests` with `Retry-After: 60` and a `detail` message for the user:

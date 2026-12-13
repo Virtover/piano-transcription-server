@@ -16,6 +16,7 @@ from app.job_storage import StorageUnavailable, delete_job_files
 from app.maintenance import NoticeResponse
 from app.config import settings
 from app.billing import Billing, transcription_cost, InsufficientMinutes
+from app.api.routes import sheet_music as sheet_music_routes
 from app.api.routes.billing import check_client, check_video, checked_clip, ensure_accepting, ensure_allowed_length
 from app.auth import AuthenticatedUser, current_user
 from app.media import UnsupportedMedia, probe_audio
@@ -849,6 +850,73 @@ def get_midi(
         media_type="audio/midi",
         filename=filename,
     )
+
+
+@router.get("/{job_id}/sheet-music")
+async def get_sheet_music(
+    request: Request,
+    job_id: str,
+    variant: Variant | None = Query(
+        None,
+        description="Which level, as for the MIDI file; by default the job's default download.",
+    ),
+    format: Literal["json", "musicxml"] = Query("json", description="json: the score to draw; musicxml: a file."),
+    user: AuthenticatedUser | None = Depends(current_user),
+):
+    """Sheet music of one of a finished job's MIDI files, for its owner: made
+    from the file the job stored, outside the user's sheet music limits
+    (sheet_music_routes.job_sheet_music), so a new song's levels come with it."""
+    job = await run_in_threadpool(redis.hgetall, job_key(job_id))
+    if not job:
+        raise HTTPException(status_code=404, detail="Transcription job not found")
+    require_job_owner(job, user.user_id if user else None)
+    if job.get("status") != "completed":
+        raise HTTPException(status_code=409, detail="Transcription is not completed")
+    variant = variant or variants.default_variant(job, job.get("mode") == ENSEMBLE)
+    if variant not in variants.job_variants(job):
+        raise HTTPException(
+            status_code=404,
+            detail={"message": f"This transcription has no {variant} version", "error_code": VARIANT_UNAVAILABLE},
+        )
+    try:
+        return await sheet_music_routes.job_sheet_music(
+            request, job_id, lambda: variant_bytes(job_id, job, variant), job.get("title") or None,
+            format == "musicxml",
+        )
+    except StorageUnavailable as error:
+        raise HTTPException(status_code=503, detail=STORAGE_UNAVAILABLE) from error
+
+
+def variant_bytes(job_id: str, job: dict[str, str], variant: str) -> bytes:
+    """A variant's bytes, found as get_midi finds it: only the job's own file,
+    beside its result. A file larger than sheet music takes is never read."""
+    path = job.get("result")
+    if not path:
+        raise HTTPException(status_code=500, detail="Result path missing")
+    name = variants.file_name(variant)
+    key = job_storage.s3_key(path)
+    if key is not None:
+        if key != job_storage.S3JobStorage.key(job_id, job_storage.RESULT_FILE_NAME):
+            raise HTTPException(status_code=500, detail="Invalid result path")
+        bucket, _ = job_storage.stored_result(path)
+        body = bucket.read_result(job_storage.S3JobStorage.key(job_id, name))
+        if body is None:
+            raise HTTPException(status_code=404, detail="MIDI result is no longer available")
+        return body
+    result_path = Path(path)
+    try:
+        result_path.resolve().relative_to(job_storage.job_dir(job_id).resolve())
+    except ValueError as error:
+        raise HTTPException(status_code=500, detail="Invalid result path") from error
+    file = result_path.parent / name
+    try:
+        size = file.stat().st_size
+    except OSError:
+        raise HTTPException(status_code=404, detail="MIDI result is no longer available") from None
+    limit = sheet_music_routes.sheet_music.MAX_MIDI_BYTES
+    if size > limit:
+        raise sheet_music_routes.sheet_music.SheetMusicError(f"The MIDI file is larger than {limit // 1024} KB")
+    return file.read_bytes()
 
 
 def clip_times(job: dict[str, str]) -> dict[str, float | None]:

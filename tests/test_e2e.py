@@ -248,3 +248,22 @@ def test_jobs_on_this_servers_workers_are_never_outsourced(fake_server):
 def test_remote_needs_outsourcing(fake_server):
     with pytest.raises(AdminError, match="outsourcing is off"):
         e2e.run(args(backend="remote"))
+
+
+def test_sheet_music_of_every_variant_is_checked(fake_server, capsys, monkeypatch):
+    from app import sheet_music
+
+    e2e.run(args(case="whole", mode="piano"))
+    assert "All 1 end-to-end checks passed" in capsys.readouterr().out
+
+    # Sheet music that lost a note fails the run, naming the variant.
+    real = sheet_music.render
+
+    def dropping(data, title, musicxml):
+        rendered = real(data, title, musicxml)
+        return rendered if musicxml else rendered.replace(b'"pitch":67', b'"pitch":66')
+
+    monkeypatch.setattr(sheet_music, "render", dropping)
+    with pytest.raises(AdminError, match="end-to-end checks failed"):
+        e2e.run(args(case="whole", mode="piano"))
+    assert "the sheet music of full has pitches" in capsys.readouterr().out

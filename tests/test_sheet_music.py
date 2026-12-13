@@ -2,6 +2,7 @@ import gzip
 import io
 import random
 import xml.etree.ElementTree as ElementTree
+from pathlib import Path
 
 import mido
 import pytest
@@ -332,3 +333,90 @@ def test_a_child_past_its_limits_fails_only_its_file(api_context, monkeypatch):
 def test_server_info_offers_sheet_music(api_context):
     client, _, _ = api_context
     assert client.get("/api/server-info").json()["sheet_music"] is True
+
+
+def stored_job(settings, user_id=None, files=None, **fields):
+    """A completed job with its raw result and levels kept, as a worker leaves them."""
+    from app import variants
+    from app.worker import tasks
+
+    job_id = "job-" + str(len(files or {})) + "-" + (user_id or "none")
+    folder = Path(settings.service.data_dir) / "jobs" / job_id
+    folder.mkdir(parents=True, exist_ok=True)
+    files = files or {"raw": midi_bytes([(0, 1, 60), (1, 2, 64)]), "full": midi_bytes([(0, 2, 60)])}
+    for variant, data in files.items():
+        (folder / variants.file_name(variant)).write_bytes(data)
+    mapping = {"status": "completed", "result": str(folder / variants.RAW_FILE_NAME), "title": "Prelude",
+               "variants": variants.stored_field(files), **fields}
+    if user_id:
+        mapping["user_id"] = user_id
+    tasks.redis.hset(tasks.job_key(job_id), mapping=mapping)
+    return job_id
+
+
+def test_a_jobs_own_levels_come_outside_the_users_limits(api_context, monkeypatch):
+    client, settings, _ = api_context
+    settings.billing.providers = ["google_play"]
+    job_id = stored_job(settings, user_id="alice")
+    alice = {"Authorization": "Bearer alice", "Accept-Encoding": "identity"}
+    # The user's own budgets are spent: a job's levels still come.
+    monkeypatch.setattr(sheet_music_routes, "USER_LIMIT", 0)
+    monkeypatch.setattr(sheet_music_routes, "BACKGROUND_LIMIT", 0)
+
+    response = client.get(f"/api/transcriptions/{job_id}/sheet-music", headers=alice)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["title"] == "Prelude" and [n["pitch"] for e in body["events"] for n in e.get("notes", [])] == [60, 64]
+    full = client.get(f"/api/transcriptions/{job_id}/sheet-music?variant=full", headers=alice).json()
+    assert [n["pitch"] for e in full["events"] for n in e.get("notes", [])] == [60]
+    xml = client.get(f"/api/transcriptions/{job_id}/sheet-music?variant=full&format=musicxml", headers=alice)
+    assert xml.status_code == 200 and b"<score-partwise" in xml.content
+    assert xml.headers["content-disposition"] == 'attachment; filename="Prelude.musicxml"'
+    assert not any(key.startswith(sheet_music_routes.USER_KEY) for key in sheet_music_routes.redis.keys())
+
+    # Only its owner's, only levels it has, only once it is done.
+    assert client.get(f"/api/transcriptions/{job_id}/sheet-music", headers={"Authorization": "Bearer bob"}).status_code == 404
+    response = client.get(f"/api/transcriptions/{job_id}/sheet-music?variant=easy", headers=alice)
+    assert response.status_code == 404 and response.json()["detail"]["error_code"] == "variant_unavailable"
+    assert client.get(f"/api/transcriptions/{job_id}/sheet-music?variant=../x", headers=alice).status_code == 422
+    unfinished = stored_job(settings, user_id="alice", files={"raw": midi_bytes([(0, 1, 60)])}, status="processing")
+    assert client.get(f"/api/transcriptions/{unfinished}/sheet-music", headers=alice).status_code == 409
+
+
+def test_a_jobs_own_levels_are_bounded_by_the_job(api_context, monkeypatch):
+    client, settings, _ = api_context
+    job_id = stored_job(settings)
+    url = f"/api/transcriptions/{job_id}/sheet-music"
+    monkeypatch.setattr(sheet_music_routes, "JOB_LIMIT", 2)
+
+    # On the background slots: with those taken it waits, uncounted.
+    monkeypatch.setattr(sheet_music_routes, "background_slots", sheet_music_routes.threading.BoundedSemaphore(1))
+    sheet_music_routes.background_slots.acquire()
+    response = client.get(url)
+    assert response.status_code == 503 and response.headers["retry-after"] == str(sheet_music_routes.BACKGROUND_RETRY_AFTER)
+    sheet_music_routes.background_slots.release()
+
+    assert client.get(url).status_code == 200
+    assert client.get(url + "?variant=full").status_code == 200
+    response = client.get(url)
+    assert response.status_code == 429 and response.json()["detail"]["error_code"] == "sheet_music_limit"
+    assert 0 < int(response.headers["retry-after"]) <= sheet_music_routes.JOB_WINDOW
+
+
+def test_a_jobs_level_too_large_or_gone(api_context, tmp_path):
+    client, settings, _ = api_context
+    job_id = stored_job(settings, files={"raw": b"M" * (sheet_music.MAX_MIDI_BYTES + 1)})
+    response = client.get(f"/api/transcriptions/{job_id}/sheet-music")
+    assert response.status_code == 422 and response.json()["detail"]["error_code"] == "sheet_music_failed"
+
+    gone = stored_job(settings, files={"raw": midi_bytes([(0, 1, 60)]), "full": midi_bytes([(0, 1, 60)])})
+    (Path(settings.service.data_dir) / "jobs" / gone / "piano-full.mid").unlink()
+    assert client.get(f"/api/transcriptions/{gone}/sheet-music?variant=full").status_code == 404
+
+    # A result path outside the job's folder is never read.
+    from app.worker import tasks
+    outside = tmp_path / "secret.mid"
+    outside.write_bytes(midi_bytes([(0, 1, 60)]))
+    tasks.redis.hset(tasks.job_key(gone), "result", str(outside))
+    response = client.get(f"/api/transcriptions/{gone}/sheet-music")
+    assert response.status_code == 500 and response.json()["detail"] == "Invalid result path"

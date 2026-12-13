@@ -5,7 +5,12 @@ never holds up the API's other requests, SLOTS at a time, and limited per
 user: one at a time and USER_LIMIT in USER_WINDOW. The app makes the
 sheet music of its whole library in the background, every level of every
 song, once per device: such requests have a budget of their own and hold
-at most SLOTS - 1 slots, so sheet music opened now always has one."""
+at most SLOTS - 1 slots, so sheet music opened now always has one.
+
+A finished job's own levels have theirs too (GET /transcriptions/{id}/sheet-music,
+job_sheet_music): the app fetches them as it downloads the song, outside the
+user's limits, so a new song never waits behind a library being filled. They
+are bounded by the job instead: JOB_LIMIT in JOB_WINDOW, on the background slots."""
 
 import asyncio
 import gzip
@@ -45,6 +50,11 @@ USER_WINDOW = 600
 BACKGROUND_LIMIT = 30
 BACKGROUND_SLOTS = SLOTS - 1
 BACKGROUND_RETRY_AFTER = 30
+# A job's own levels: every level in both formats, a few times over (a second
+# device, a reinstall), in a day; each is one of the user's paid transcriptions.
+JOB_LIMIT = 4 * 2 * 6
+JOB_WINDOW = 86_400
+JOB_KEY = "sheet_music:job:"
 # Longer than any generation; the mark of one under way outlives an API that stopped.
 USER_BUSY_SECONDS = 120
 USER_KEY = "sheet_music:user:"
@@ -154,6 +164,59 @@ def file_name(title: str) -> str:
     return (name or "sheet-music") + ".musicxml"
 
 
+def start_for_job(job_id: str) -> None:
+    """Counts a generation of a job's own levels. Raises 429 past JOB_LIMIT."""
+    key = JOB_KEY + job_id
+    count = redis.incr(key)
+    if count == 1 or redis.ttl(key) < 0:
+        redis.expire(key, JOB_WINDOW)
+    if count > JOB_LIMIT:
+        raise HTTPException(
+            status_code=429,
+            detail={"message": "This song's sheet music was made too often lately; try again later",
+                    "error_code": "sheet_music_limit"},
+            headers={"Retry-After": str(max(1, redis.ttl(key)))},
+        )
+
+
+async def job_sheet_music(request: Request, job_id: str, data_reader, title: str | None, musicxml: bool) -> Response:
+    """The answer for a job's own level: counted against the job, made on the
+    background slots, never the user's limits. data_reader gives the level's
+    bytes (in a thread); it may raise SheetMusicError for a file too large."""
+    await run_in_threadpool(start_for_job, job_id)
+    try:
+        data = await run_in_threadpool(data_reader)
+        if len(data) > sheet_music.MAX_MIDI_BYTES:
+            raise sheet_music.SheetMusicError(f"The MIDI file is larger than {sheet_music.MAX_MIDI_BYTES // 1024} KB")
+        content = await generate(data, title, musicxml, background=True)
+    except Busy:
+        # Not counted: it was never made, and the app comes back.
+        await run_in_threadpool(redis.decr, JOB_KEY + job_id)
+        raise HTTPException(
+            status_code=503,
+            detail="Sheet music is being made for others; try again in a moment",
+            headers={"Retry-After": str(BACKGROUND_RETRY_AFTER)},
+        ) from None
+    except sheet_music.SheetMusicError as error:
+        raise HTTPException(status_code=422, detail={"message": str(error), "error_code": error.code}) from error
+    return await answer(request, content, title, musicxml)
+
+
+async def answer(request: Request, content: bytes, title: str | None, musicxml: bool) -> Response:
+    """The response: the file's type and name, gzip-compressed when the client takes it."""
+    headers = {}
+    if musicxml:
+        media_type = "application/vnd.recordare.musicxml+xml"
+        headers["Content-Disposition"] = f'attachment; filename="{file_name(sheet_music.clean_title(title))}"'
+    else:
+        media_type = "application/json"
+    if len(content) >= GZIP_MIN_BYTES and "gzip" in request.headers.get("accept-encoding", "").lower():
+        content = await run_in_threadpool(gzip.compress, content, 6)
+        headers["Content-Encoding"] = "gzip"
+        headers["Vary"] = "Accept-Encoding"
+    return Response(content=content, media_type=media_type, headers=headers)
+
+
 @router.post("")
 async def create_sheet_music(
     request: Request,
@@ -194,14 +257,4 @@ async def create_sheet_music(
     finally:
         if busy is not None:
             await run_in_threadpool(redis.delete, busy)
-    headers = {}
-    if musicxml:
-        media_type = "application/vnd.recordare.musicxml+xml"
-        headers["Content-Disposition"] = f'attachment; filename="{file_name(sheet_music.clean_title(title))}"'
-    else:
-        media_type = "application/json"
-    if len(content) >= GZIP_MIN_BYTES and "gzip" in request.headers.get("accept-encoding", "").lower():
-        content = await run_in_threadpool(gzip.compress, content, 6)
-        headers["Content-Encoding"] = "gzip"
-        headers["Vary"] = "Accept-Encoding"
-    return Response(content=content, media_type=media_type, headers=headers)
+    return await answer(request, content, title, musicxml)
