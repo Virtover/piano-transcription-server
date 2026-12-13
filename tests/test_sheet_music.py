@@ -186,6 +186,11 @@ def test_musicxml():
     assert text.startswith(b'<?xml version="1.0" encoding="UTF-8"')
     root = ElementTree.fromstring(text.split(b"\n", 2)[2])
     assert root.findtext("work/work-title") == '<b>"Nocturne"</b>'
+    assert root.findtext("identification/encoding/software") == "Piano Weave"
+    assert root.findtext("credit/credit-words") == "Generated with Piano Weave"
+    # In the order MusicXML's schema has them: the credit before the part list.
+    tags = [child.tag for child in root]
+    assert tags.index("identification") < tags.index("credit") < tags.index("part-list")
     measures = root.findall("part/measure")
     assert len(measures) == 2
     first = measures[0]

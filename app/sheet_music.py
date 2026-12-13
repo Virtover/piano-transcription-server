@@ -428,6 +428,9 @@ def _staff_events(staff: int, chords, measures: list[Measure], speller: _Speller
 
 MUSICXML_DOCTYPE = ('<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" '
                     '"http://www.musicxml.org/dtds/partwise.dtd">')
+# Named in every MusicXML file: what made it, for whoever opens it.
+SOFTWARE = "Piano Weave"
+CREDIT = "Generated with Piano Weave"
 # MusicXML's usual voices for the two staves of a piano.
 VOICES = {1: "1", 2: "5"}
 
@@ -444,7 +447,14 @@ def to_musicxml(score: Score) -> bytes:
     root = ElementTree.Element("score-partwise", version="4.0")
     if score.title:
         _sub(_sub(root, "work"), "work-title", score.title)
-    _sub(_sub(_sub(root, "identification"), "encoding"), "software", "Piano Transcription Server")
+    identification = _sub(root, "identification")
+    _sub(identification, "rights", CREDIT)
+    _sub(_sub(identification, "encoding"), "software", SOFTWARE)
+    # Printed at the foot of the first page by notation programs
+    credit = _sub(root, "credit", page="1")
+    _sub(credit, "credit-type", "rights")
+    _sub(credit, "credit-words", CREDIT, **{"default-x": "616", "default-y": "80", "font-size": "8",
+                                           "justify": "center", "valign": "bottom"})
     part_list = _sub(root, "part-list")
     _sub(_sub(part_list, "score-part", id="P1"), "part-name", "Piano")
     part = _sub(root, "part", id="P1")
