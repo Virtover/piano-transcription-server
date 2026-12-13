@@ -55,6 +55,42 @@ def test_bars_values_and_ties():
     assert [m.length for m in score.measures] == [16, 16]
 
 
+def test_short_gaps_are_held_not_written_as_rests():
+    # Staccato as played: quarters released early, and a sixteenth's gap. Neither is a rest to read.
+    notes = [(0, 0.7, 60), (1, 1.75, 62), (2, 3, 64), (3.5, 4, 65)]
+    treble = staff_events(sheet_music.generate(midi_bytes(notes)), 1)
+    assert [(e.start, e.duration, bool(e.notes)) for e in treble] == [
+        (0, 4, True), (4, 4, True), (8, 4, True), (12, 2, False), (14, 2, True),
+    ]
+
+
+def test_a_syncopated_quarter_is_one_note():
+    # Eighth, quarter, eighth: the quarter off the beat is not two tied eighths, but never crosses the bar's middle.
+    notes = [(0, 0.5, 60), (0.5, 1.5, 62), (1.5, 2, 64), (2, 3, 65), (3, 3.5, 67), (3.5, 4.5, 69)]
+    treble = staff_events(sheet_music.generate(midi_bytes(notes)), 1)
+    assert [(e.start, e.type, e.tie_start) for e in treble][:4] == [
+        (0, "eighth", False), (2, "quarter", False), (6, "eighth", False), (8, "quarter", False),
+    ]
+    # Across the bar line it is still tied.
+    assert treble[5].tie_start and treble[5].type == "eighth"
+
+
+def test_musicxml_beams_eighths_and_sixteenths_by_the_beat():
+    notes = [(0, 0.5, 60), (0.5, 0.75, 62), (0.75, 1, 64), (1, 1.5, 65), (1.5, 2, 67), (2, 4, 69)]
+    text = sheet_music.to_musicxml(sheet_music.generate(midi_bytes(notes)))
+    root = ElementTree.fromstring(text.split(b"\n", 2)[2])
+    treble = [n for n in root.iter("note") if n.findtext("staff") == "1"]
+    beams = [[(b.get("number"), b.text) for b in n.findall("beam")] for n in treble]
+    assert beams[:5] == [
+        [("1", "begin")],
+        [("1", "continue"), ("2", "begin")],
+        [("1", "end"), ("2", "end")],
+        [("1", "begin")],
+        [("1", "end")],
+    ]
+    assert beams[5] == []
+
+
 def test_every_bar_of_every_staff_is_filled():
     rng = random.Random(7)
     notes = []

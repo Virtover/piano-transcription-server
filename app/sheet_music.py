@@ -300,19 +300,23 @@ def _correlation(a: list[float], b: list[float]) -> float:
 # --- writing the staves ---------------------------------------------------------------------------------------------
 
 
-def _pieces(position: int, length: int, compound: bool = False) -> list[tuple[int, str, int]]:
+def _pieces(position: int, length: int, compound: bool = False, half: int | None = None) -> list[tuple[int, str, int]]:
     """length grid steps from position in a bar, as note values a player
     reads: each the longest that fits and starts on a multiple of itself.
     A dotted value starts on a multiple of twice its undotted value, so it
     never hides the middle of a bar, except on its own beats in a compound
-    meter (the dotted quarters of 6/8)."""
+    meter (the dotted quarters of 6/8). A quarter may start off the beat, on
+    an eighth, within one half of a bar of half steps (4/4): the syncopation
+    of eighth, quarter, eighth is read at a glance, not as tied eighths."""
     result = []
     while length > 0:
         for steps, name, dots in VALUES:
             if dots:
                 aligned = position % (steps * 4 // 3) == 0 or (compound and position % steps == 0)
             else:
-                aligned = position % steps == 0
+                aligned = position % steps == 0 or (
+                    half is not None and steps == DIVISIONS and position % (DIVISIONS // 2) == 0
+                    and position // half == (position + steps - 1) // half)
             if steps <= length and aligned:
                 result.append((steps, name, dots))
                 position += steps
@@ -350,7 +354,11 @@ class _Speller:
 
 def _chords(notes: list[Note]) -> list[tuple[int, int, list[Note]]]:
     """One staff's notes as (start, end, notes) chords: notes that start
-    together, held as long as the longest, until the next chord at most."""
+    together, held as long as the longest, until the next chord at most. A
+    chord released a little before the next is held up to it: a sixteenth's
+    gap, or one at most a third as long as the chord sounded, is a player's
+    articulation, not a rest to read (written out, every note became a
+    short one and a rest)."""
     by_start: dict[int, list[Note]] = {}
     for note in notes:
         by_start.setdefault(note.start, []).append(note)
@@ -362,7 +370,11 @@ def _chords(notes: list[Note]) -> list[tuple[int, int, list[Note]]]:
         group = list({n.pitch: n for n in group}.values())
         end = max(n.end for n in group)
         if i + 1 < len(starts):
-            end = min(end, starts[i + 1])
+            following = starts[i + 1]
+            gap = following - end
+            if 0 < gap and (gap <= 1 or gap * 3 <= end - start):
+                end = following
+            end = min(end, following)
         chords.append((start, max(end, start + 1), group))
     return chords
 
@@ -379,6 +391,7 @@ def _staff_events(staff: int, chords, measures: list[Measure], speller: _Speller
         speller.new_bar()
         meter = measure.time or meter
         compound = meter[1] == 8 and meter[0] % 3 == 0
+        half = measure.length // 2 if meter == (4, 4) and measure.length == DIVISIONS * 4 else None
         # Chords that start in this bar, and the one tied in from the last.
         while position < bar_end:
             if chord_index < len(chords) and chords[chord_index][1] <= position:
@@ -388,7 +401,7 @@ def _staff_events(staff: int, chords, measures: list[Measure], speller: _Speller
                 start, end, group = chords[chord_index]
                 stop = min(end, bar_end)
                 tied_in = start < position
-                pieces = _pieces(position - measure.start, stop - position, compound)
+                pieces = _pieces(position - measure.start, stop - position, compound, half)
                 for number, (steps, name, dots) in enumerate(pieces):
                     continued = tied_in or number > 0
                     events.append((index, position, Event(
@@ -436,6 +449,7 @@ def to_musicxml(score: Score) -> bytes:
     _sub(_sub(part_list, "score-part", id="P1"), "part-name", "Piano")
     part = _sub(root, "part", id="P1")
     by_measure: dict[int, list[Event]] = {}
+    meter = (4, 4)
     for event in score.events:
         by_measure.setdefault(event.measure, []).append(event)
     for index, measure in enumerate(score.measures):
@@ -458,17 +472,70 @@ def to_musicxml(score: Score) -> bytes:
                     _sub(clef, "sign", sign)
                     _sub(clef, "line", line)
         events = by_measure.get(index, [])
+        meter = measure.time or meter
         for staff in (1, 2):
             if staff == 2:
                 backup = _sub(element, "backup")
                 _sub(backup, "duration", str(measure.length))
-            for event in (e for e in events if e.staff == staff):
-                _write_event(element, event)
+            staff_events = [e for e in events if e.staff == staff]
+            beams = _beams(staff_events, measure, meter)
+            for number, event in enumerate(staff_events):
+                _write_event(element, event, beams.get(number, ()))
     body = ElementTree.tostring(root, encoding="unicode")
     return ('<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n' + MUSICXML_DOCTYPE + "\n" + body).encode()
 
 
-def _write_event(measure: ElementTree.Element, event: Event) -> None:
+BEAMED = {"eighth": 1, "16th": 2}
+
+
+def _beam_beat(event: Event, measure: Measure, meter: tuple[int, int]) -> int:
+    """The beat an event starts in, as beams group: a dotted quarter in 3/8,
+    6/8, 9/8 and 12/8, a quarter otherwise."""
+    compound = meter[1] == 8 and meter[0] % 3 == 0
+    length = DIVISIONS * 3 // 2 if compound else DIVISIONS
+    return (event.start - measure.start) // length
+
+
+def _beams(events: list[Event], measure: Measure, meter: tuple[int, int]) -> dict[int, list[tuple[int, str]]]:
+    """Beams of one staff's events in a bar, by index: (level, MusicXML beam
+    value). Eighths and sixteenths one after another in one beat share a
+    beam; sixteenths side by side a second one, a lone sixteenth a hook. The
+    app draws the same groups from the JSON."""
+    result: dict[int, list[tuple[int, str]]] = {}
+    groups: list[list[int]] = []
+    run: list[int] = []
+    for number, event in enumerate(events):
+        if not event.notes or event.type not in BEAMED:
+            run = []
+            continue
+        if run and _beam_beat(events[run[-1]], measure, meter) != _beam_beat(event, measure, meter):
+            run = []
+        if not run:
+            groups.append(run)
+        run.append(number)
+    for group in (g for g in groups if len(g) >= 2):
+        for position, number in enumerate(group):
+            value = "begin" if position == 0 else "end" if position == len(group) - 1 else "continue"
+            result[number] = [(1, value)]
+        levels = [BEAMED[events[n].type] for n in group]
+        for position, number in enumerate(group):
+            if levels[position] < 2:
+                continue
+            before = position > 0 and levels[position - 1] >= 2
+            after = position + 1 < len(group) and levels[position + 1] >= 2
+            if before and after:
+                value = "continue"
+            elif after:
+                value = "begin"
+            elif before:
+                value = "end"
+            else:
+                value = "backward hook" if position == len(group) - 1 else "forward hook"
+            result[number].append((2, value))
+    return result
+
+
+def _write_event(measure: ElementTree.Element, event: Event, beams=()) -> None:
     for number, note in enumerate(event.notes or [None]):
         element = _sub(measure, "note")
         if number > 0:
@@ -498,6 +565,8 @@ def _write_event(measure: ElementTree.Element, event: Event) -> None:
         if note is not None and "accidental" in note:
             _sub(element, "accidental", note["accidental"])
         _sub(element, "staff", str(event.staff))
+        for level, value in beams:
+            _sub(element, "beam", value, number=str(level))
         if note is not None and (event.tie_start or event.tie_stop):
             notations = _sub(element, "notations")
             if event.tie_stop:
