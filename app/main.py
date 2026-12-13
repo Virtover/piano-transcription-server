@@ -25,6 +25,7 @@ from app.api.routes.account import router as account_router
 from app.api.routes.announcements import router as announcements_router
 from app.api.routes.billing import router as billing_router, server_info
 from app.api.routes.developer import router as developer_router
+from app.api.routes import sheet_music as sheet_music_routes
 from app.api.routes.sheet_music import router as sheet_music_router
 from app.api.routes.stripe import router as stripe_router
 from app.config import ensure_valid, settings
@@ -425,6 +426,7 @@ def sync_billing_catalog() -> None:
 def hand_over_lead() -> None:
     if leadership is not None:
         leadership.stop()
+    sheet_music_routes.shutdown()
 
 
 @app.get("/metrics", include_in_schema=False)

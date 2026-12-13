@@ -18,6 +18,7 @@ step is linear in the notes, or n log n. Nothing here imports app.config.
 
 import bisect
 import io
+import json
 import math
 import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass, field
@@ -25,8 +26,10 @@ from dataclasses import dataclass, field
 import mido
 
 VERSION = 1
-MAX_MIDI_BYTES = 1024 * 1024
-# About 40 minutes of dense piano; each request then takes a few seconds and under 100 MB.
+# Room for MAX_NOTES with their pedal and tempo messages, and no more: reading
+# the file is most of the work, also for messages that are not notes.
+MAX_MIDI_BYTES = 384 * 1024
+# About 40 minutes of dense piano; each request then takes a few seconds and under 50 MB.
 MAX_NOTES = 20_000
 MAX_MEASURES = 3_000
 # Grid steps per quarter note: sixteenth notes.
@@ -36,6 +39,9 @@ SPLIT_PITCH = 60
 DRUM_CHANNEL = 9
 DEFAULT_TEMPO = 500_000
 TITLE_LIMIT = 200
+# A child process's limits (limit_process): many times what the largest file needs.
+CHILD_CPU_SECONDS = 60
+CHILD_MEMORY_BYTES = 1024 * 1024 * 1024
 
 # Note values in grid steps, longest first, with their names and dots.
 VALUES = [(16, "whole", 0), (12, "half", 1), (8, "half", 0), (6, "quarter", 1), (4, "quarter", 0),
@@ -532,3 +538,33 @@ def generate(data: bytes, title: str | None = None) -> Score:
 def clean_title(title: str | None) -> str:
     """title without control characters, which XML cannot hold, and cut to TITLE_LIMIT."""
     return "".join(c for c in (title or "") if c.isprintable()).strip()[:TITLE_LIMIT]
+
+
+def render(data: bytes, title: str | None, musicxml: bool) -> bytes:
+    """The API's answer: the score as compact JSON, or a MusicXML file. Run in
+    a child process (limit_process), never in the API's own threads."""
+    score = generate(data, title)
+    if musicxml:
+        return to_musicxml(score)
+    return json.dumps(score.as_json(), separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def limit_process() -> None:
+    """A child's own limits, on Linux: CPU time and address space, so a file
+    that slips past the limits above ends its child, not the API; and the
+    first process the kernel ends if the container runs out of memory."""
+    try:
+        import resource
+    except ImportError:
+        return
+    try:
+        with open("/proc/self/oom_score_adj", "w") as file:
+            file.write("1000")
+    except OSError:
+        pass
+    for limit, value in ((resource.RLIMIT_CPU, CHILD_CPU_SECONDS), (resource.RLIMIT_AS, CHILD_MEMORY_BYTES)):
+        current = resource.getrlimit(limit)[1]
+        if current != resource.RLIM_INFINITY:
+            value = min(value, current)
+        # Soft and hard alike: a child cannot raise them again.
+        resource.setrlimit(limit, (value, value))

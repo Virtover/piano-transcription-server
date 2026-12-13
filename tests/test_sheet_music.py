@@ -209,6 +209,90 @@ def test_api_refusals(api_context, monkeypatch):
     assert signed_in.status_code == 200
 
 
+def test_api_limits_each_user(api_context, monkeypatch):
+    client, settings, _ = api_context
+    settings.billing.providers = ["google_play"]
+    redis = sheet_music_routes.redis
+    data = midi_bytes([(0, 1, 60)])
+
+    def post(user="alice"):
+        return client.post("/api/sheet-music", content=data, headers={"Authorization": f"Bearer {user}"})
+
+    # One at a time: a second while the first is under way waits, and is not counted.
+    busy, count = sheet_music_routes._user_keys(sheet_music_routes.AuthenticatedUser("alice", "alice@example.com"))
+    redis.set(busy, "1")
+    response = post()
+    assert response.status_code == 429 and response.json()["detail"]["error_code"] == "sheet_music_busy"
+    assert response.headers["retry-after"] == "5"
+    assert post("bob").status_code == 200
+    redis.delete(busy)
+    assert post().status_code == 200
+    assert redis.get(count) == "1" and not redis.exists(busy)
+
+    # A full server's 503 is not counted either.
+    monkeypatch.setattr(sheet_music_routes, "slots", sheet_music_routes.threading.BoundedSemaphore(1))
+    sheet_music_routes.slots.acquire()
+    assert post().status_code == 503
+    sheet_music_routes.slots.release()
+    assert redis.get(count) == "1" and not redis.exists(busy)
+
+    monkeypatch.setattr(sheet_music_routes, "USER_LIMIT", 2)
+    assert post().status_code == 200
+    response = post()
+    assert response.status_code == 429 and response.json()["detail"]["error_code"] == "sheet_music_limit"
+    assert 0 < int(response.headers["retry-after"]) <= sheet_music_routes.USER_WINDOW
+    assert post("bob").status_code == 200
+
+
+def test_api_background_has_its_own_budget_and_leaves_a_slot(api_context, monkeypatch):
+    client, settings, _ = api_context
+    settings.billing.providers = ["google_play"]
+    data = midi_bytes([(0, 1, 60)])
+
+    def post(background):
+        return client.post("/api/sheet-music" + ("?background=true" if background else ""), content=data,
+                           headers={"Authorization": "Bearer alice"})
+
+    monkeypatch.setattr(sheet_music_routes, "BACKGROUND_LIMIT", 1)
+    assert post(True).status_code == 200
+    response = post(True)
+    assert response.status_code == 429 and response.json()["detail"]["error_code"] == "sheet_music_limit"
+    # Opened now: still its own budget.
+    assert post(False).status_code == 200
+
+    # Background ones hold at most SLOTS - 1: past that they wait, and sheet music opened now still has a slot.
+    monkeypatch.setattr(sheet_music_routes, "BACKGROUND_LIMIT", 10)
+    sheet_music_routes.background_slots.acquire()
+    response = post(True)
+    assert response.status_code == 503 and response.headers["retry-after"] == "30"
+    assert post(False).status_code == 200
+    sheet_music_routes.background_slots.release()
+    assert post(True).status_code == 200
+
+
+def test_a_child_past_its_limits_fails_only_its_file(api_context, monkeypatch):
+    client, _, _ = api_context
+
+    class Ended:
+        def submit(self, *args):
+            raise sheet_music_routes.BrokenProcessPool()
+
+        def shutdown(self, **options):
+            pass
+
+    real_pool = sheet_music_routes.pool
+    # A file that ends its child on every try: refused, and the next file gets a new pool.
+    monkeypatch.setattr(sheet_music_routes, "pool", lambda: Ended())
+    response = client.post("/api/sheet-music", content=midi_bytes([(0, 1, 60)]))
+    assert response.status_code == 422 and response.json()["detail"]["error_code"] == "sheet_music_failed"
+    monkeypatch.setattr(sheet_music_routes, "pool", real_pool)
+    assert client.post("/api/sheet-music", content=midi_bytes([(0, 1, 60)])).status_code == 200
+
+    # A file in a pool another file broke: made on the next pool.
+    monkeypatch.setattr(sheet_music_routes, "_pool", Ended())
+    assert client.post("/api/sheet-music", content=midi_bytes([(0, 1, 60)])).status_code == 200
+
+
 def test_server_info_offers_sheet_music(api_context):
     client, _, _ = api_context
     assert client.get("/api/server-info").json()["sheet_music"] is True

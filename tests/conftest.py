@@ -59,6 +59,7 @@ def api_context(tmp_path, monkeypatch, video_sites) -> Iterator[tuple[TestClient
     from app.api.routes import announcements as announcement_routes
     from app.api.routes import billing as billing_routes
     from app.api.routes import developer as developer_routes
+    from app.api.routes import sheet_music as sheet_music_routes
     from app.api.routes import transcriptions as transcription_routes
     from app.billing import Billing
     from app.config import settings
@@ -76,6 +77,7 @@ def api_context(tmp_path, monkeypatch, video_sites) -> Iterator[tuple[TestClient
     monkeypatch.setattr(billing_routes, "redis", redis)
     monkeypatch.setattr(transcription_routes, "redis", redis)
     monkeypatch.setattr(developer_routes, "redis", redis)
+    monkeypatch.setattr(sheet_music_routes, "redis", redis)
     monkeypatch.setattr(tasks, "redis", redis)
     monkeypatch.setattr(video_sites, "redis", redis)
     monkeypatch.setattr(billing_routes, "billing", billing)
