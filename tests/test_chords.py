@@ -402,3 +402,18 @@ def test_random_lyrics_make_lines_within_bounds():
                     i for i, s in enumerate(starts) if 0 <= s < score.seconds)
             for section in chart["sections"]:
                 assert 0 <= section["start"] < section["end"] <= units
+
+
+def test_lyric_lines_close_together_share_a_line():
+    # Captions split lines anywhere: a line sung within MIN_LINE_BARS (without bars, MIN_LINE_BEATS) of the one
+    # before is on its line.
+    data = songs.midi(GLEBOKO_BEATS[:64])
+    score = sheet_music.generate(data)
+    starts = [bar_seconds(score, 4), bar_seconds(score, 5), bar_seconds(score, 6, 2.2), bar_seconds(score, 9)]
+    chart = sheet_music.generate(data, lyric_starts=starts).chart
+    assert [(line[0], words) for line, words in zip(chart["lines"], chart["line_lyrics"]) if words] == \
+        [(4, [0, 1]), (7, [2]), (9, [3])]
+    unmetered = songs.midi(GLEBOKO_BEATS[:64], tempo_map=False)
+    beat = 60 / 70
+    chart = sheet_music.generate(unmetered, lyric_starts=[10 * beat, 13 * beat, 30 * beat]).chart
+    assert [words for words in chart["line_lyrics"] if words] == [[0, 1], [2]]

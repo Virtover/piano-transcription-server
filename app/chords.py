@@ -109,6 +109,9 @@ MAX_MERGES = 64
 # A section's key is written when it differs from the song's by this much in correlation, over this many bars.
 KEY_CHANGE_MARGIN = 0.1
 KEY_CHANGE_BARS = 8
+# A lyric line that starts within this many bars (or, without bars, beats) of the line before is on its line.
+MIN_LINE_BARS = 2
+MIN_LINE_BEATS = 8
 # The most lyric lines a chart's lines follow (app.lyrics keeps no more).
 MAX_LYRIC_LINES = 3000
 # Major and relative minor this close are both named (F major / D minor).
@@ -723,8 +726,13 @@ def _bar_lines(measures, sections: list[dict], lyric_starts, seconds_at) -> tupl
     times = [measure.seconds for measure in measures]
     last = measures[-1]
     lyrics_at: dict[int, list[int]] = {}
+    kept = -MIN_LINE_BARS
     for second, index in _usable_starts(lyric_starts, seconds_at(last.start + last.length)):
-        lyrics_at.setdefault(_nearest(times, second), []).append(index)
+        bar = _nearest(times, second)
+        # A lyric line sung within MIN_LINE_BARS of the one before joins it (captions split lines anywhere).
+        if bar - kept >= MIN_LINE_BARS:
+            kept = bar
+        lyrics_at.setdefault(kept, []).append(index)
     edges = [0, *lyrics_at, *(section["start"] for section in sections)]
     return _cut(edges, len(measures), lyrics_at, 2 * PHRASE_BARS, PHRASE_BARS)
 
@@ -740,15 +748,22 @@ def _change_lines(changes: list[dict], sections: list[dict], beats, lyric_starts
     end_seconds = seconds_at(beats[-1][1])
     change_starts = [change["start"] for change in changes]
     splits: dict[int, list[int]] = {}      # grid position -> lyric line indices
+    kept = None
     for second, index in _usable_starts(lyric_starts, end_seconds):
-        position = beat_starts[_nearest(beat_times, second)]
+        beat = _nearest(beat_times, second)
+        if kept is not None and beat - kept[0] < MIN_LINE_BEATS:
+            splits[kept[1]].append(index)
+            continue
+        position = beat_starts[beat]
         # A change within a beat of the line's start is where it starts.
         at = bisect.bisect_right(change_starts, position) - 1
         nearby = [c for c in (at, at + 1) if 0 <= c < len(changes)
                   and abs(change_starts[c] - position) <= beats[0][1] - beats[0][0]]
         if nearby:
             position = change_starts[min(nearby, key=lambda c: abs(change_starts[c] - position))]
-        splits.setdefault(max(position, change_starts[0]), []).append(index)
+        position = max(position, change_starts[0])
+        splits.setdefault(position, []).append(index)
+        kept = (beat, position)
     new_changes, old_to_new = [], []
     lyrics_at: dict[int, list[int]] = {}
     for old, change in enumerate(changes):
