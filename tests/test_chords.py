@@ -480,3 +480,13 @@ def test_many_lyric_lines_make_sections_in_bounded_time():
     chart = sheet_music.generate(data, lyrics=lines).chart
     assert time.monotonic() - started < 20
     assert all(0 <= s["start"] < s["end"] <= len(score.measures) for s in chart["sections"])
+
+
+def test_short_and_same_named_sections_join_their_neighbours():
+    sections = [{"name": "intro", "group": 0, "start": 0, "end": 2}, {"name": "verse", "group": 1, "start": 2, "end": 6},
+                {"name": "verse", "group": 2, "start": 6, "end": 10}, {"name": "interlude", "group": 3, "start": 10, "end": 12},
+                {"name": "chorus", "group": 4, "start": 12, "end": 20, "times": 2},
+                {"name": "outro", "group": 5, "start": 20, "end": 21}]
+    merged = chords._merge_short(sections, 21)
+    assert [(s["name"], s["start"], s["end"], s.get("times", 1)) for s in merged] == [
+        ("intro", 0, 2, 1), ("verse", 2, 12, 1), ("chorus", 12, 20, 2), ("outro", 20, 21, 1)]

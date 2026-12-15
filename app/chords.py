@@ -108,6 +108,9 @@ STEADY_SPREAD = 0.08
 PHRASE_BARS = 4
 # A part this short that is no chorus, verse, or bridge is an interlude.
 SHORT_INTERLUDE = 4
+# Without lyrics, a section shorter than this joins a neighbour (but the song's own intro and outro), and
+# neighbours of one name are one section.
+MIN_SECTION_BARS = 4
 # Without bars, chords between repeated patterns are written this many to a line.
 LINE_CHORDS = 4
 SAME_PHRASE = 0.75
@@ -550,7 +553,7 @@ def _sections(labels: list[tuple], metered: bool) -> list[dict]:
         else:
             spans.append([position, position + length, key])
         position += length
-    return _name(spans)
+    return _merge_short(_name(spans), bars)
 
 
 def _name(spans: list[list]) -> list[dict]:
@@ -613,6 +616,51 @@ def _name(spans: list[list]) -> list[dict]:
             section["repeat_of"] = first
         sections.append(section)
     return _fold(sections)
+
+
+def _merge_short(sections: list[dict], bars: int) -> list[dict]:
+    """Fewer, longer sections, as a chord sheet has: a section shorter than MIN_SECTION_BARS (but the song's own
+    intro or outro) joins the neighbour it is most like, the one of its name, else the shorter; then neighbours of
+    one name are one section (repeats of one group stay apart, folded as times). Renumbered as _fold does."""
+    if not MIN_SECTION_BARS:
+        return sections
+    parts = [dict(section, end=section["end"]) for section in sections]
+    for part in parts:
+        part.pop("times", None)
+    # Unfolded: a section played twice is two parts of its group.
+    expanded = []
+    for section in sections:
+        times = section.get("times", 1)
+        step = (section["end"] - section["start"]) // times
+        for k in range(times):
+            end = section["end"] if k == times - 1 else section["start"] + (k + 1) * step
+            expanded.append({"name": section["name"], "group": section["group"], "start": section["start"] + k * step,
+                             "end": end, **({"key": section["key"]} if "key" in section else {})})
+    parts = expanded
+    changed = True
+    while changed and len(parts) > 1:
+        changed = False
+        for i, part in enumerate(parts):
+            length = part["end"] - part["start"]
+            own = (i == 0 and part["name"] == "intro") or (i == len(parts) - 1 and part["name"] == "outro")
+            if length >= MIN_SECTION_BARS or own:
+                continue
+            neighbours = [j for j in (i - 1, i + 1) if 0 <= j < len(parts)]
+            j = min(neighbours, key=lambda j: (parts[j]["name"] != part["name"],
+                                                parts[j]["end"] - parts[j]["start"], j))
+            keep, lose = (parts[j], part) if parts[j]["end"] - parts[j]["start"] >= length else (part, parts[j])
+            keep["start"], keep["end"] = min(keep["start"], lose["start"]), max(keep["end"], lose["end"])
+            parts.remove(lose)
+            changed = True
+            break
+    merged: list[dict] = []
+    for part in parts:
+        previous = merged[-1] if merged else None
+        if previous is not None and previous["name"] == part["name"] and previous["group"] != part["group"]:
+            previous["end"] = part["end"]
+        else:
+            merged.append(part)
+    return _fold(merged)
 
 
 def _fold(sections: list[dict]) -> list[dict]:
