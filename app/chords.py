@@ -14,8 +14,8 @@ tones average out over a chord's beats instead of changing it.
 Bars: in a result with a tempo map (app/transcription/tempo.py) every beat
 of the recording is a quarter note and the bars follow its downbeats, so a
 tempo that drifts or wavers still has its chords in the right bars. A file
-whose notes do not follow its own beats (a transcription at Transkun's fixed
-120 BPM, such as an ensemble result) is not metered: its chords are given by
+whose notes do not follow its own beats (a result at a fixed 120 BPM, whose
+beats were too unclear for a tempo map) is not metered: its chords are given by
 time, with no tempo and no sections, since its bars mean nothing.
 
 Sections: bars are grouped in phrases of PHRASE_BARS, phrases with mostly
