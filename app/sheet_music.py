@@ -19,11 +19,14 @@ step is linear in the notes, or n log n. Nothing here imports app.config.
 import bisect
 import io
 import json
+import logging
 import math
 import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass, field
 
 import mido
+
+from app import chords
 
 VERSION = 1
 # Room for MAX_NOTES with their pedal and tempo messages, and no more: reading
@@ -52,9 +55,6 @@ FLAT_NAMES = [("C", 0), ("D", -1), ("D", 0), ("E", -1), ("E", 0), ("F", 0), ("G"
               ("B", -1), ("B", 0)]
 SHARP_ORDER = "FCGDAEB"
 ACCIDENTALS = {-1: "flat", 0: "natural", 1: "sharp"}
-# Krumhansl and Kessler's key profiles, from the tonic up.
-MAJOR_PROFILE = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
-MINOR_PROFILE = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
 MIDI_KEYS = {"C": 0, "G": 1, "D": 2, "A": 3, "E": 4, "B": 5, "F#": 6, "C#": 7, "F": -1, "Bb": -2, "Eb": -3,
              "Ab": -4, "Db": -5, "Gb": -6, "Cb": -7}
 
@@ -120,6 +120,7 @@ class Score:
     measures: list[Measure]
     events: list[Event]
     seconds: float
+    chart: dict | None = None
 
     def as_json(self) -> dict:
         return {
@@ -134,6 +135,7 @@ class Score:
                 for m in self.measures
             ],
             "events": [event.as_json() for event in self.events],
+            **({"chart": self.chart} if self.chart is not None else {}),
         }
 
 
@@ -274,27 +276,8 @@ def _key(notes: list[Note], midi_key: str | None) -> tuple[int, str]:
     for note in notes:
         # Capped: one long note does not decide the key.
         weights[note.pitch % 12] += min(note.end - note.start, DIVISIONS * 2)
-    best = (-2.0, 0, "major")
-    for tonic in range(12):
-        for mode, profile in (("major", MAJOR_PROFILE), ("minor", MINOR_PROFILE)):
-            rotated = [profile[(pc - tonic) % 12] for pc in range(12)]
-            score = _correlation(weights, rotated)
-            if score > best[0]:
-                best = (score, tonic, mode)
-    _, tonic, mode = best
-    major_tonic = (tonic + 3) % 12 if mode == "minor" else tonic
-    fifths = major_tonic * 7 % 12
-    if fifths > 6:
-        fifths -= 12
-    return fifths, mode
-
-
-def _correlation(a: list[float], b: list[float]) -> float:
-    mean_a, mean_b = sum(a) / len(a), sum(b) / len(b)
-    da = [x - mean_a for x in a]
-    db = [y - mean_b for y in b]
-    norm = math.sqrt(sum(x * x for x in da) * sum(y * y for y in db))
-    return sum(x * y for x, y in zip(da, db)) / norm if norm else -1.0
+    tonic, mode = chords.best_key(weights)
+    return chords.fifths_of(tonic, mode), mode
 
 
 # --- writing the staves ---------------------------------------------------------------------------------------------
@@ -462,6 +445,11 @@ def to_musicxml(score: Score) -> bytes:
     meter = (4, 4)
     for event in score.events:
         by_measure.setdefault(event.measure, []).append(event)
+    # The chord symbols over the staves, where they change.
+    changes: dict[int, list[dict]] = {}
+    for change in (score.chart or {}).get("changes", []):
+        if change["chord"] is not None:
+            changes.setdefault(change["measure"], []).append(change)
     for index, measure in enumerate(score.measures):
         element = _sub(part, "measure", number=str(measure.number))
         if index == 0 or measure.time:
@@ -483,6 +471,8 @@ def to_musicxml(score: Score) -> bytes:
                     _sub(clef, "line", line)
         events = by_measure.get(index, [])
         meter = measure.time or meter
+        for change in changes.get(index, []):
+            _write_harmony(element, change["start"] - measure.start, score.chart["chords"][change["chord"]])
         for staff in (1, 2):
             if staff == 2:
                 backup = _sub(element, "backup")
@@ -493,6 +483,39 @@ def to_musicxml(score: Score) -> bytes:
                 _write_event(element, event, beams.get(number, ()))
     body = ElementTree.tostring(root, encoding="unicode")
     return ('<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n' + MUSICXML_DOCTYPE + "\n" + body).encode()
+
+
+# A chord's quality as MusicXML's kind, its text, and a tone added to it.
+HARMONY_KINDS = {"": ("major", "", None), "m": ("minor", "m", None), "7": ("dominant", "7", None),
+                 "maj7": ("major-seventh", "maj7", None), "m7": ("minor-seventh", "m7", None),
+                 "sus4": ("suspended-fourth", "sus4", None), "sus2": ("suspended-second", "sus2", None),
+                 "dim": ("diminished", "dim", None), "add9": ("major", "add9", 9), "madd9": ("minor", "madd9", 9)}
+HARMONY_ALTERS = {"#": "1", "b": "-1", "": "0"}
+
+
+def _write_harmony(measure: ElementTree.Element, offset: int, chord: dict) -> None:
+    """A chord symbol, offset grid steps into the bar, over the upper staff."""
+    kind, text, added = HARMONY_KINDS[chord["quality"]]
+    harmony = _sub(measure, "harmony", **{"print-frame": "no"})
+    root = _sub(harmony, "root")
+    _sub(root, "root-step", chord["root"][0])
+    if chord["root"][1:]:
+        _sub(root, "root-alter", HARMONY_ALTERS[chord["root"][1:]])
+    # The symbol's own text (Bm7, not B minor-seventh); _sub's text is the element's content.
+    _sub(harmony, "kind", kind).set("text", text)
+    if "bass" in chord:
+        bass = _sub(harmony, "bass")
+        _sub(bass, "bass-step", chord["bass"][0])
+        if chord["bass"][1:]:
+            _sub(bass, "bass-alter", HARMONY_ALTERS[chord["bass"][1:]])
+    if added:
+        degree = _sub(harmony, "degree")
+        _sub(degree, "degree-value", str(added))
+        _sub(degree, "degree-alter", "0")
+        _sub(degree, "degree-type", "add")
+    if offset:
+        _sub(harmony, "offset", str(offset))
+    _sub(harmony, "staff", "1")
 
 
 BEAMED = {"eighth": 1, "16th": 2}
@@ -593,7 +616,9 @@ def generate(data: bytes, title: str | None = None) -> Score:
     clock = _Clock(midi.ticks_per_beat, tempos)
     step = midi.ticks_per_beat / DIVISIONS
     notes = []
+    onsets = []
     for start_tick, end_tick, pitch in raw:
+        onsets.append(start_tick)
         start = round(start_tick / step)
         notes.append(Note(pitch, start, max(start + 1, round(end_tick / step)), clock.seconds(start_tick)))
     notes.sort(key=lambda n: (n.start, n.pitch))
@@ -611,7 +636,16 @@ def generate(data: bytes, title: str | None = None) -> Score:
                       _staff_events(staff, _chords(staff_notes), measures, _Speller(fifths), seconds_at))
     events.sort(key=lambda e: (e.measure, e.staff, e.start))
     last = measures[-1]
-    return Score(clean_title(title), fifths, mode, measures, events, seconds_at(last.start + last.length))
+    try:
+        chart = chords.chart(notes, onsets, step, measures, tempos, midi.ticks_per_beat, DIVISIONS, fifths, mode,
+                             (midi_key or "").removesuffix("m") in MIDI_KEYS, seconds_at)
+    except chords.TooLong:
+        chart = None
+    except Exception:
+        # The chart is extra: a fault in it never costs the sheet music.
+        logging.getLogger(__name__).exception("No chord chart for a file of %d notes", len(notes))
+        chart = None
+    return Score(clean_title(title), fifths, mode, measures, events, seconds_at(last.start + last.length), chart)
 
 
 def clean_title(title: str | None) -> str:

@@ -1,0 +1,259 @@
+import bisect
+import io
+import json
+import math
+import random
+
+import mido
+import pytest
+
+import chord_songs as songs
+from app import chords, sheet_music
+
+
+def chart_of(data: bytes) -> dict:
+    return sheet_music.generate(data).chart
+
+
+def chord_at(chart: dict, position: int) -> str | None:
+    """The chord sounding at a grid position, as a symbol (F#m7, D/F#)."""
+    starts = [change["start"] for change in chart["changes"]]
+    index = chart["changes"][bisect.bisect_right(starts, position) - 1]["chord"]
+    if index is None:
+        return None
+    chord = chart["chords"][index]
+    return chord["root"] + chord["quality"] + ("/" + chord["bass"] if "bass" in chord else "")
+
+
+def accuracy(chart: dict, beats: list[str]) -> float:
+    return sum(chord_at(chart, i * sheet_music.DIVISIONS) == symbol for i, symbol in enumerate(beats)) / len(beats)
+
+
+GLEBOKO_BEATS, GLEBOKO_SECTIONS = songs.song_beats(songs.GLEBOKO_TAK, songs.GLEBOKO_TAK_FORM)
+
+
+@pytest.mark.parametrize("playing", [
+    {},
+    # A band that speeds up by a fifth over the song and wavers from beat to beat, played loosely.
+    {"drift": 0.2, "wobble": 0.06, "jitter": 0.1},
+    {"bpm": 120, "drift": -0.15, "wobble": 0.03, "jitter": 0.05, "seed": 7},
+], ids=["steady", "speeding-up", "slowing-down"])
+def test_chords_in_their_bars_whatever_the_tempo(playing):
+    chart = chart_of(songs.midi(GLEBOKO_BEATS, **playing))
+    assert chart["metered"] is True
+    assert accuracy(chart, GLEBOKO_BEATS) >= 0.95
+    assert chart["key"] == {"tonic": "D", "pc": 2, "mode": "major", "fifths": 2}
+    assert chart["meter"] == [4, 4]
+    tempo = chart["tempo"]
+    assert tempo["min"] <= tempo["bpm"] <= tempo["max"]
+    assert tempo["steady"] == (not playing)
+
+
+def test_sections_are_found_and_named():
+    chart = chart_of(songs.midi(GLEBOKO_BEATS, drift=0.1, wobble=0.04, jitter=0.08))
+    sections = chart["sections"]
+    named = [(s["name"], s["start"], s["end"]) for s in sections]
+    # The intro has the verse's chords, so it is part of the first verse; the rest is the song's form.
+    assert named == [("verse", 0, 12), ("chorus", 12, 20), ("verse", 20, 32), ("chorus", 32, 40),
+                     ("bridge", 40, 48), ("bridge", 48, 56), ("chorus", 56, 64), ("chorus", 64, 72)]
+    assert [s["number"] for s in sections] == [1, 1, 2, 2, 1, 2, 3, 4]
+    choruses = [s for s in sections if s["name"] == "chorus"]
+    assert len({s["group"] for s in choruses}) == 1
+    assert "repeat_of" not in choruses[0] and all(s["repeat_of"] == 1 for s in choruses[1:])
+
+
+def test_a_file_whose_bars_mean_nothing_has_chords_by_time():
+    # Transkun's fixed 120 BPM on a song at 70: the bars are not the song's.
+    data = songs.midi(GLEBOKO_BEATS, tempo_map=False, drift=0.1, wobble=0.04, jitter=0.08)
+    chart = chart_of(data)
+    assert chart["metered"] is False
+    assert chart["tempo"] is None and chart["meter"] is None and chart["sections"] == []
+    # Each beat of the song, by its time.
+    seconds = []
+    elapsed = 0.0
+    for i in range(len(GLEBOKO_BEATS)):
+        length = 60 / (70 * (1 + 0.1 * i / len(GLEBOKO_BEATS)) * (1 + 0.04 * math.sin(i / 3.0)))
+        seconds.append(elapsed + length / 2)
+        elapsed += length
+    times = [change["seconds"] for change in chart["changes"]]
+    right = 0
+    for symbol, second in zip(GLEBOKO_BEATS, seconds):
+        index = chart["changes"][bisect.bisect_right(times, second) - 1]["chord"]
+        chord = chart["chords"][index] if index is not None else None
+        right += chord is not None and chord["root"] + chord["quality"] == symbol
+    assert right / len(GLEBOKO_BEATS) >= 0.85
+
+
+def test_a_quantized_file_without_a_tempo_map_is_metered():
+    # A notation program's file: one tempo, every note on the grid.
+    beats = [chord for bar in ("C", "Am", "F", "G7") for chord in [bar] * 4]
+    notes = []
+    for i, symbol in enumerate(beats):
+        root, quality, _ = songs.parse(symbol)
+        notes.extend((i, i + 1, 48 + (root + t) % 12 + 12 * (t > 0)) for t in songs.QUALITY_TONES[quality])
+    chart = chart_of(midi_bytes(notes, [(0, mido.MetaMessage("set_tempo", tempo=600_000))]))
+    assert chart["metered"] is True
+    assert chart["tempo"] == {"bpm": 100, "min": 100, "max": 100, "steady": True}
+    assert accuracy(chart, beats) == 1.0
+
+
+def test_chord_qualities_slash_chords_and_spelling():
+    bars = ["C", "Fmaj7", "Dm7", "G7", "Csus4", "C/E", "Bb", "Am"]
+    beats = [chord for bar in bars for chord in [bar] * 4]
+    notes = []
+    for i, symbol in enumerate(beats):
+        root, quality, bass = songs.parse(symbol)
+        notes.append((i, i + 1, 36 + (bass if bass is not None else root)))
+        notes.extend((i, i + 1, 60 + (root + t) % 12) for t in songs.QUALITY_TONES[quality])
+    chart = chart_of(midi_bytes(notes, [(0, mido.MetaMessage("set_tempo", tempo=500_000))]))
+    assert [chord_at(chart, i * 16) for i in range(len(bars))] == bars
+    simple = {c["root"] + c["simple"] for c in chart["chords"]}
+    assert simple == {"C", "F", "Dm", "G7", "Bb", "Am"}
+    slash = next(c for c in chart["chords"] if "bass" in c)
+    assert (slash["root_pc"], slash["bass_pc"]) == (0, 4)
+
+
+@pytest.mark.parametrize("fifths, mode, names", [
+    (2, "major", {10: "Bb", 6: "F#", 0: "C", 8: "G#", 3: "Eb"}),
+    (-3, "major", {1: "Db", 8: "Ab", 11: "B", 6: "Gb"}),   # the flat sixth as B, not Cb
+    (-1, "minor", {10: "Bb", 1: "C#", 3: "Eb", 2: "D"}),
+    (6, "major", {5: "E#", 10: "A#", 0: "C"}),   # E# in its scale, C not B#
+])
+def test_roots_are_spelled_as_steps_of_the_key(fifths, mode, names):
+    spelling = chords.Spelling(fifths, mode)
+    assert {pc: spelling.name(pc) for pc in names} == names
+
+
+def test_close_relative_keys_are_both_named():
+    # Am and C alike: the chart names both.
+    beats = [chord for bar in ("Am", "C", "Am", "C", "F", "G", "Am", "C") for chord in [bar] * 4]
+    notes = []
+    for i, symbol in enumerate(beats):
+        root, quality, _ = songs.parse(symbol)
+        notes.extend((i, i + 1, 57 + (root + t - 9) % 12) for t in songs.QUALITY_TONES[quality])
+    key = chart_of(midi_bytes(notes, [(0, mido.MetaMessage("set_tempo", tempo=500_000))]))["key"]
+    assert {key["tonic"], key.get("relative", {}).get("tonic")} == {"A", "C"}
+
+
+def test_the_files_own_key_is_kept():
+    data = midi_bytes([(i, i + 1, 60 + (i % 3) * 4) for i in range(16)],
+                      [(0, mido.MetaMessage("key_signature", key="Eb"))])
+    key = chart_of(data)["key"]
+    assert key["tonic"] == "Eb" and "relative" not in key
+
+
+def test_silence_is_no_chord():
+    chart = chart_of(midi_bytes([(0, 4, 60), (0, 4, 64), (0, 4, 67), (12, 16, 62), (12, 16, 65), (12, 16, 69)]))
+    assert chord_at(chart, 0) == "C" and chord_at(chart, 8 * 4) is None and chord_at(chart, 13 * 4) == "Dm"
+
+
+def test_the_chart_comes_with_the_score_as_json():
+    body = json.loads(sheet_music.render(songs.midi(GLEBOKO_BEATS[:64]), "Głęboko tak", musicxml=False))
+    chart = body["chart"]
+    assert set(chart) == {"metered", "key", "tempo", "meter", "chords", "changes", "sections"}
+    for change in chart["changes"]:
+        assert 0 <= change["measure"] < len(body["measures"])
+        assert change["chord"] is None or 0 <= change["chord"] < len(chart["chords"])
+    starts = [change["start"] for change in chart["changes"]]
+    assert starts == sorted(set(starts))
+
+
+def test_random_files_always_make_a_chart_within_bounds():
+    rng = random.Random(11)
+    for _ in range(30):
+        notes = [(start := rng.uniform(0, 200), start + rng.uniform(0.05, 12), rng.randint(21, 108))
+                 for _ in range(rng.randint(1, 400))]
+        meta = [(rng.uniform(0, 200), mido.MetaMessage("set_tempo", tempo=rng.randint(200_000, 2_000_000)))
+                for _ in range(rng.randint(0, 50))]
+        if rng.random() < 0.3:
+            meta.append((rng.uniform(0, 100), mido.MetaMessage("time_signature", numerator=rng.choice((2, 3, 5, 6, 7, 12)),
+                                                                denominator=rng.choice((2, 4, 8)))))
+        score = sheet_music.generate(midi_bytes(notes, meta))
+        chart = score.chart
+        json.dumps(chart)
+        for section in chart["sections"]:
+            assert 0 <= section["start"] < section["end"] <= len(score.measures)
+        assert chart["sections"] == sorted(chart["sections"], key=lambda s: s["start"])
+
+
+def test_the_largest_file_stays_fast(monkeypatch):
+    """The limits' worst case, a dense hour of notes on a tempo map, in well under the child's CPU limit."""
+    import time
+    rng = random.Random(3)
+    beats = 2_800 * 4
+    meta = [(i, mido.MetaMessage("set_tempo", tempo=rng.randint(700_000, 900_000))) for i in range(beats)]
+    notes = [(start := rng.uniform(0, beats - 10), start + rng.uniform(0.1, 8), rng.randint(30, 90))
+             for _ in range(sheet_music.MAX_NOTES - 10)]
+    data = midi_bytes(notes, meta)
+    assert len(data) <= sheet_music.MAX_MIDI_BYTES
+    started = time.process_time()
+    chart = chart_of(data)
+    assert time.process_time() - started < sheet_music.CHILD_CPU_SECONDS / 6
+    assert len(chart["chords"]) <= 12 * len(chords.CHORDS) * 12 * 12
+
+
+def midi_bytes(notes, meta=(), ticks_per_beat=480) -> bytes:
+    """A one-track MIDI file of (start beat, end beat, pitch) notes and (beat, MetaMessage) meta events."""
+    midi = mido.MidiFile(ticks_per_beat=ticks_per_beat)
+    track = mido.MidiTrack()
+    midi.tracks.append(track)
+    events = [(round(beat * ticks_per_beat), 0, message) for beat, message in meta]
+    for start, end, pitch in notes:
+        events.append((round(start * ticks_per_beat), 2, mido.Message("note_on", note=pitch, velocity=80)))
+        events.append((round(end * ticks_per_beat), 1, mido.Message("note_off", note=pitch)))
+    events.sort(key=lambda event: event[:2])
+    last = 0
+    for tick, _, message in events:
+        track.append(message.copy(time=tick - last))
+        last = tick
+    buffer = io.BytesIO()
+    midi.save(file=buffer)
+    return buffer.getvalue()
+
+
+def test_musicxml_writes_the_chord_symbols():
+    import xml.etree.ElementTree as ElementTree
+    beats = [chord for bar in ("D", "Bm7", "G/B", "Asus4") for chord in [bar] * 4]
+    notes = []
+    for i, symbol in enumerate(beats):
+        root, quality, bass = songs.parse(symbol)
+        notes.append((i, i + 1, 36 + (bass if bass is not None else root)))
+        notes.extend((i, i + 1, 60 + (root + t) % 12) for t in songs.QUALITY_TONES[quality])
+    data = midi_bytes(notes, [(0, mido.MetaMessage("set_tempo", tempo=500_000))])
+    root = ElementTree.fromstring(sheet_music.render(data, "x", musicxml=True).split(b"\n", 2)[2])
+    harmonies = [(h.findtext("root/root-step"), h.findtext("root/root-alter"), h.find("kind").get("text"),
+                  h.findtext("bass/bass-step")) for h in root.iter("harmony")]
+    assert harmonies == [("D", None, "", None), ("B", None, "m7", None), ("G", None, "", "B"),
+                         ("A", None, "sus4", None)]
+
+
+def test_an_odd_meter_with_too_many_beats_has_sheet_music_without_a_chart(monkeypatch):
+    monkeypatch.setattr(chords, "MAX_BEATS", 100)
+    data = midi_bytes([(i, i + 1, 60) for i in range(60)],
+                      [(0, mido.MetaMessage("time_signature", numerator=7, denominator=16))])
+    score = sheet_music.generate(data)
+    assert score.chart is None and score.events
+    assert "chart" not in json.loads(sheet_music.render(data, None, musicxml=False))
+    assert b"<harmony" not in sheet_music.render(data, None, musicxml=True)
+
+
+def test_a_fault_in_the_chart_never_costs_the_sheet_music(monkeypatch):
+    def broken(*args, **kwargs):
+        raise ZeroDivisionError()
+
+    monkeypatch.setattr(chords, "chart", broken)
+    score = sheet_music.generate(midi_bytes([(0, 1, 60)]))
+    assert score.chart is None and score.events
+
+
+def test_a_compound_meter_has_its_chords_on_dotted_quarters():
+    # 6/8: two beats of three eighths a bar; C for a bar, then F and G a beat each.
+    beats = ["C", "C", "F", "G"] * 4
+    notes = []
+    for i, symbol in enumerate(beats):
+        root, quality, _ = songs.parse(symbol)
+        notes.append((i * 1.5, i * 1.5 + 1.5, 36 + root))
+        notes.extend((i * 1.5, i * 1.5 + 1.5, 60 + (root + t) % 12) for t in songs.QUALITY_TONES[quality])
+    chart = chart_of(midi_bytes(notes, [(0, mido.MetaMessage("time_signature", numerator=6, denominator=8))]))
+    assert chart["meter"] == [6, 8]
+    assert [chord_at(chart, i * 6) for i in range(len(beats))] == beats

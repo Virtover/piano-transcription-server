@@ -355,6 +355,41 @@ def check_sheet_music(result: Result, job: dict[str, str]) -> None:
         if written != played:
             result.problems.append(f"the sheet music of {variant} has pitches {sorted(written)}, "
                                    f"its file {sorted(played)}")
+        result.problems.extend(f"the chord chart of {variant} {problem}"
+                               for problem in chart_problems(score, midi_notes(data)))
+
+
+def chart_problems(score: dict, notes: list[tuple[float, int]]) -> list[str]:
+    """What is wrong with a score's chord chart: its parts out of range, or a
+    chord that most notes played under it are not tones of."""
+    from app import chords
+
+    chart = score.get("chart")
+    if not isinstance(chart, dict):
+        return ["is missing"]
+    problems = []
+    bars = len(score["measures"])
+    changes = chart["changes"]
+    if [c["start"] for c in changes] != sorted({c["start"] for c in changes}):
+        problems.append("has changes out of order")
+    for section in chart["sections"]:
+        if not 0 <= section["start"] < section["end"] <= bars:
+            problems.append(f"has a section outside the bars: {section}")
+    qualities = {code: intervals for code, intervals, _, _ in chords.CHORDS}
+    times = [c["seconds"] for c in changes] + [float("inf")]
+    for change, end in zip(changes, times[1:]):
+        if change["chord"] is None:
+            continue
+        if not 0 <= change["chord"] < len(chart["chords"]) or not 0 <= change["measure"] < bars:
+            problems.append(f"has a change out of range: {change}")
+            continue
+        chord = chart["chords"][change["chord"]]
+        tones = {(chord["root_pc"] + interval) % 12 for interval in qualities[chord["quality"]]}
+        under = [pitch % 12 for seconds, pitch in notes if change["seconds"] <= seconds < end]
+        if under and sum(pc in tones for pc in under) * 2 < len(under):
+            problems.append(f"has {chord['root']}{chord['quality']} at {change['seconds']} s over notes "
+                            f"{sorted(set(under))}")
+    return problems
 
 
 def clean(job_id: str) -> None:

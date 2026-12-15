@@ -267,3 +267,22 @@ def test_sheet_music_of_every_variant_is_checked(fake_server, capsys, monkeypatc
     with pytest.raises(AdminError, match="end-to-end checks failed"):
         e2e.run(args(case="whole", mode="piano"))
     assert "the sheet music of full has pitches" in capsys.readouterr().out
+
+
+def test_the_chord_chart_check():
+    import json
+
+    import chord_songs
+    from app import sheet_music
+
+    beats = [chord for bar in ("C", "Am", "F", "G") for chord in [bar] * 4] * 2
+    data = chord_songs.midi(beats, bpm=120)
+    score = json.loads(sheet_music.render(data, "x", musicxml=False))
+    assert e2e.chart_problems(score, e2e.midi_notes(data)) == []
+    # A chord no note under it belongs to, a section past the bars, a missing chart.
+    wrong = json.loads(json.dumps(score))
+    wrong["chart"]["chords"][wrong["chart"]["changes"][0]["chord"]].update(root="F#", root_pc=6, quality="")
+    wrong["chart"]["sections"] = [{"name": "verse", "number": 1, "group": 0, "start": 0, "end": 99}]
+    problems = e2e.chart_problems(wrong, e2e.midi_notes(data))
+    assert any("F#" in p for p in problems) and any("outside the bars" in p for p in problems)
+    assert e2e.chart_problems({"measures": []}, []) == ["is missing"]

@@ -1,0 +1,634 @@
+"""The chord chart of a MIDI file: its key, tempo, and meter, the chord of
+every beat, and its sections, as a chord sheet writes them.
+
+app.sheet_music calls chart() while it makes the sheet music, so the chart
+comes in the same answer, from the same parsed notes, at no extra request.
+
+Chords: each beat gets the pitch classes sounding in it, weighed by how long
+they sound there (a held note fades over the next beats), and the lowest
+note sounding, the bass. Every chord of CHORDS on every root is scored
+against them, and a Viterbi pass picks the sequence that fits best with a
+cost for every change, higher off the strong beats: melody notes and passing
+tones average out over a chord's beats instead of changing it.
+
+Bars: in a result with a tempo map (app/transcription/tempo.py) every beat
+of the recording is a quarter note and the bars follow its downbeats, so a
+tempo that drifts or wavers still has its chords in the right bars. A file
+whose notes do not follow its own beats (a transcription at Transkun's fixed
+120 BPM, such as an ensemble result) is not metered: its chords are given by
+time, with no tempo and no sections, since its bars mean nothing.
+
+Sections: bars are grouped in phrases of PHRASE_BARS, phrases with mostly
+the same chords are the same group, and runs of groups that repeat become
+one section. Their names (intro, verse, chorus, bridge, ...) are guesses
+from where and how often they come; the app lets the user correct them.
+Names are codes, never text: the app shows them in its own language.
+
+Every step is linear in the notes and beats, or bounded by a constant
+(MAX_GROUPS, MAX_NGRAM); nothing here imports app.config or numpy.
+"""
+
+import bisect
+import math
+import statistics
+
+# Krumhansl and Kessler's key profiles, from the tonic up.
+MAJOR_PROFILE = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
+MINOR_PROFILE = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
+
+# Chord qualities: (code, intervals from the root, cost per beat, the simple chart's code). The cost is what an
+# extra tone must outweigh: a seventh or ninth sounds through a chord's beats, not in one melody note.
+CHORDS = [
+    ("", (0, 4, 7), 0.0, ""),
+    ("m", (0, 3, 7), 0.0, "m"),
+    ("7", (0, 4, 7, 10), 0.14, "7"),
+    ("maj7", (0, 4, 7, 11), 0.16, ""),
+    ("m7", (0, 3, 7, 10), 0.14, "m"),
+    ("sus4", (0, 5, 7), 0.12, ""),
+    ("sus2", (0, 2, 7), 0.14, ""),
+    ("dim", (0, 3, 6), 0.16, "m"),
+    ("add9", (0, 2, 4, 7), 0.16, ""),
+    ("madd9", (0, 2, 3, 7), 0.16, "m"),
+]
+# The bass on the chord's root, or on another of its tones (an inversion).
+BASS_ROOT = 0.25
+BASS_TONE = 0.08
+# A chord of the key's scale is likelier than one outside it.
+DIATONIC = 0.06
+# The cost of a change on the bar's first beat, on its middle, and on another beat.
+CHANGE_BAR = 0.3
+CHANGE_HALF = 0.45
+CHANGE_BEAT = 0.6
+# The most beats a chart is made of: 3,000 bars of eight beats. An odd meter can make many more (255/16), and the
+# decoding's work grows with them: past this, the sheet music comes without a chart.
+MAX_BEATS = 24_000
+# Without bars: a change anywhere.
+UNMETERED_CHANGE = 0.6
+# A held note's weight in the beats after its start, beat by beat, then SUSTAIN[-1] while it lasts, up to
+# MAX_SUSTAIN beats: a chord held through two bars still counts in the second, and each note costs a bounded amount.
+SUSTAIN = (1.0, 0.6, 0.35, 0.2)
+MAX_SUSTAIN = 16
+# A beat quieter than this share of the usual beat counts for less, and a silent one is no chord.
+QUIET = 0.5
+# Below middle C's E, a note can be the bass; from the C above middle C, it is the melody's and counts for less.
+BASS_BELOW = 64
+MELODY_FROM = 72
+MELODY_WEIGHT = 0.5
+# A chord's bass is written (D/F#) when the same other note is its bass this share of its beats.
+SLASH_SHARE = 0.6
+# How metered a file without a tempo map must look: onsets that follow its sixteenth-note grid.
+METERED_GRID = 0.35
+MIN_TEMPO_MAP = 8
+# Tempo changes of more than this share between the 10th and 90th percentile are not steady.
+STEADY_SPREAD = 0.08
+# Sections.
+PHRASE_BARS = 4
+SAME_PHRASE = 0.75
+MAX_GROUPS = 40
+MAX_NGRAM = 4
+MAX_MERGES = 64
+# A section's key is written when it differs from the song's by this much in correlation, over this many bars.
+KEY_CHANGE_MARGIN = 0.1
+KEY_CHANGE_BARS = 8
+# Major and relative minor this close are both named (F major / D minor).
+RELATIVE_MARGIN = 0.12
+
+MAJOR_TONICS = {-7: "Cb", -6: "Gb", -5: "Db", -4: "Ab", -3: "Eb", -2: "Bb", -1: "F", 0: "C", 1: "G", 2: "D",
+                3: "A", 4: "E", 5: "B", 6: "F#", 7: "C#"}
+LETTERS = "CDEFGAB"
+LETTER_PCS = [0, 2, 4, 5, 7, 9, 11]
+# Each semitone above the tonic as a step of the scale: the flat second, third, sixth, and seventh, the sharp fourth.
+DEGREE_STEPS = [0, 1, 1, 2, 2, 3, 3, 4, 5, 5, 6, 6]
+SHARP_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+FLAT_NAMES = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
+MAJOR_SCALE = (0, 2, 4, 5, 7, 9, 11)
+MINOR_SCALE = (0, 2, 3, 5, 7, 8, 10, 11)   # with the raised seventh of its dominant
+
+
+# --- key ------------------------------------------------------------------------------------------------------------
+
+
+def correlation(a: list[float], b: list[float]) -> float:
+    mean_a, mean_b = sum(a) / len(a), sum(b) / len(b)
+    da = [x - mean_a for x in a]
+    db = [y - mean_b for y in b]
+    norm = math.sqrt(sum(x * x for x in da) * sum(y * y for y in db))
+    return sum(x * y for x, y in zip(da, db)) / norm if norm else -1.0
+
+
+def key_scores(weights: list[float]) -> dict[tuple[int, str], float]:
+    """How well each key, (tonic pitch class, mode), matches how long each pitch class sounds."""
+    scores = {}
+    for tonic in range(12):
+        for mode, profile in (("major", MAJOR_PROFILE), ("minor", MINOR_PROFILE)):
+            scores[(tonic, mode)] = correlation(weights, [profile[(pc - tonic) % 12] for pc in range(12)])
+    return scores
+
+
+def best_key(weights: list[float]) -> tuple[int, str]:
+    scores = key_scores(weights)
+    return max(scores, key=lambda key: (scores[key], key[1] == "major", -key[0]))
+
+
+def fifths_of(tonic: int, mode: str) -> int:
+    major_tonic = (tonic + 3) % 12 if mode == "minor" else tonic
+    fifths = major_tonic * 7 % 12
+    return fifths - 12 if fifths > 6 else fifths
+
+
+def tonic_of(fifths: int, mode: str) -> int:
+    major = fifths * 7 % 12
+    return (major + 9) % 12 if mode == "minor" else major
+
+
+class Spelling:
+    """Note names in a key: each pitch class as the step of the scale it is (Bb in D major, the flat sixth)."""
+
+    def __init__(self, fifths: int, mode: str):
+        major_name = MAJOR_TONICS.get(fifths, "C")
+        tonic_pc = tonic_of(fifths, mode)
+        letter = LETTERS.index(major_name[0])
+        if mode == "minor":
+            letter = (letter + 5) % 7
+        self.tonic_pc, self.letter, self.flats = tonic_pc, letter, fifths < 0
+        self.scale = {(tonic_pc + step) % 12 for step in (MAJOR_SCALE if mode == "major" else MINOR_SCALE[:7])}
+
+    def name(self, pc: int) -> str:
+        letter = (self.letter + DEGREE_STEPS[(pc - self.tonic_pc) % 12]) % 7
+        alter = (pc - LETTER_PCS[letter] + 6) % 12 - 6
+        name = LETTERS[letter] + ("#" if alter > 0 else "b" if alter < 0 else "")
+        # A double sharp or flat, or a Cb, Fb, E#, or B# outside the scale, reads worse than the plain name.
+        if abs(alter) > 1 or (name in ("Cb", "Fb", "E#", "B#") and pc not in self.scale):
+            return (FLAT_NAMES if self.flats else SHARP_NAMES)[pc]
+        return name
+
+
+def _key_json(tonic: int, mode: str) -> dict:
+    fifths = fifths_of(tonic, mode)
+    return {"tonic": Spelling(fifths, mode).name(tonic), "pc": tonic, "mode": mode, "fifths": fifths}
+
+
+# --- beats ----------------------------------------------------------------------------------------------------------
+
+
+def _beats(measures, divisions: int, metered: bool = True) -> list[tuple[int, int, float]]:
+    """Every beat as (start, end, cost of a change there), in grid steps; a beat is one unit of the meter's
+    denominator (three in a compound meter), and the bar's first and middle beats are its strong ones. Not metered, the beats are quarter
+    notes of the file's own grid, none stronger than another: they only measure time."""
+    if not metered:
+        end = measures[-1].start + measures[-1].length if measures else 0
+        unit = max(1, divisions)
+        return [(position, min(position + unit, end), UNMETERED_CHANGE) for position in range(0, end, unit)]
+    beats = []
+    meter = (4, 4)
+    for measure in measures:
+        meter = measure.time or meter
+        numerator, denominator = meter
+        compound = denominator in (8, 16) and numerator % 3 == 0 and numerator > 3
+        # A compound meter's beat is three of its units: 6/8 has two dotted quarters.
+        unit = max(1, divisions * 4 // denominator) * (3 if compound else 1)
+        count = numerator // 3 if compound else numerator
+        for index, position in enumerate(range(measure.start, measure.start + measure.length, unit)):
+            if index == 0:
+                cost = CHANGE_BAR
+            elif count % 2 == 0 and index == count // 2:
+                cost = CHANGE_HALF
+            else:
+                cost = CHANGE_BEAT
+            beats.append((position, min(position + unit, measure.start + measure.length), cost))
+    return beats
+
+
+def _profiles(notes, beats) -> tuple[list[list[float]], list[int | None]]:
+    """Each beat's pitch-class weights, and its bass's pitch class (None when no low note sounds)."""
+    starts = [start for start, _, _ in beats]
+    weights = [[0.0] * 12 for _ in beats]
+    lowest: list[int | None] = [None] * len(beats)
+    for note in notes:
+        first = max(0, bisect.bisect_right(starts, note.start) - 1)
+        for k, index in enumerate(range(first, min(first + MAX_SUSTAIN, len(beats)))):
+            start, end, _ = beats[index]
+            overlap = min(end, note.end) - max(start, note.start)
+            if overlap <= 0:
+                break
+            weights[index][note.pitch % 12] += overlap * SUSTAIN[min(k, len(SUSTAIN) - 1)] * (MELODY_WEIGHT if note.pitch >= MELODY_FROM else 1.0)
+            if note.pitch < BASS_BELOW and (lowest[index] is None or note.pitch < lowest[index]):
+                lowest[index] = note.pitch
+    return weights, [None if pitch is None else pitch % 12 for pitch in lowest]
+
+
+# --- chords ---------------------------------------------------------------------------------------------------------
+
+
+def _states(fifths: int, mode: str) -> list[tuple[int, int, tuple[int, ...], float]]:
+    """Every chord as (root, quality index, its pitch classes, its fixed cost), diatonic ones a little cheaper."""
+    tonic = tonic_of(fifths, mode)
+    scale = {(tonic + step) % 12 for step in (MAJOR_SCALE if mode == "major" else MINOR_SCALE)}
+    states = []
+    for root in range(12):
+        for quality, (_, intervals, cost, _) in enumerate(CHORDS):
+            tones = tuple((root + interval) % 12 for interval in intervals)
+            states.append((root, quality, tones, cost - (DIATONIC if all(t in scale for t in tones) else 0.0)))
+    return states
+
+
+def _decode(weights, basses, beats, states) -> list[int | None]:
+    """The state of every beat (None for no chord): the best sequence of chords, paying for each change."""
+    if not beats:
+        return []
+    energies = [sum(w) for w in weights]
+    sounding = [e for e in energies if e > 0]
+    usual = statistics.median(sounding) if sounding else 1.0
+    none = len(states)
+    tone_sets = [set(tones) for _, _, tones, _ in states]
+    score = [0.0] * (none + 1)
+    back: list[bytes] = []
+    best_index = [0] * len(beats)
+    for t, (weight, bass) in enumerate(zip(weights, basses)):
+        energy = energies[t]
+        if t:
+            best = max(range(none + 1), key=score.__getitem__)
+            best_index[t] = best
+            leave = score[best] - beats[t][2]
+            came = bytearray(none + 1)
+            for s in range(none + 1):
+                if leave > score[s]:
+                    score[s] = leave
+                    came[s] = 1
+            back.append(bytes(came))
+        if energy <= 0:
+            for s in range(none):
+                score[s] -= QUIET
+            continue
+        scale = min(1.0, energy / (usual * QUIET)) if usual else 1.0
+        share = [w / energy for w in weight]
+        for s, (root, _, tones, cost) in enumerate(states):
+            inside = sum(share[pc] for pc in tones)
+            fit = 2 * inside - 1 - cost
+            if bass is not None:
+                fit += BASS_ROOT if bass == root else BASS_TONE if bass in tone_sets[s] else 0.0
+            score[s] += fit * scale
+        score[none] -= scale
+    path: list[int | None] = [0] * len(beats)
+    state = max(range(none + 1), key=score.__getitem__)
+    for t in range(len(beats) - 1, -1, -1):
+        path[t] = None if state == none else state
+        if t and back[t - 1][state]:
+            state = best_index[t]
+    return path
+
+
+def _slash(path, basses, start: int, end: int, root: int) -> int | None:
+    """The chord's own bass over beats start to end, when one other note is its bass most of the time."""
+    counts: dict[int, int] = {}
+    for t in range(start, end):
+        if basses[t] is not None:
+            counts[basses[t]] = counts.get(basses[t], 0) + 1
+    if not counts:
+        return None
+    bass, count = max(counts.items(), key=lambda item: (item[1], -item[0]))
+    return bass if bass != root and count >= SLASH_SHARE * (end - start) else None
+
+
+# --- tempo and meter ------------------------------------------------------------------------------------------------
+
+
+def _metered(onsets: list[int], step: float, tempos) -> bool:
+    """Whether the bars mean something: the file has a tempo map, or its onsets follow its sixteenth-note grid
+    (a notation program's file, or one played to a click), measured as how concentrated their phase is."""
+    if len({tick for tick, _ in tempos}) >= MIN_TEMPO_MAP:
+        return True
+    if not onsets:
+        return False
+    x = y = 0.0
+    for tick in onsets:
+        angle = 2 * math.pi * (tick / step % 1)
+        x += math.cos(angle)
+        y += math.sin(angle)
+    concentration = math.hypot(x, y) / len(onsets)
+    return concentration >= METERED_GRID + 1 / math.sqrt(len(onsets))
+
+
+def _tempo(tempos, ticks_per_beat: int, end_tick: int) -> dict | None:
+    """The tempo in BPM: the median beat's, and the 10th and 90th percentiles of its beats, weighed by beats."""
+    changes = sorted({tick: tempo for tick, tempo in sorted(tempos)}.items())
+    if not changes or changes[0][0] > 0:
+        changes = [(0, 500_000)] + changes
+    spans = []
+    for (tick, tempo), following in zip(changes, [t for t, _ in changes[1:]] + [max(end_tick, changes[-1][0])]):
+        beats = (following - tick) / ticks_per_beat
+        if beats > 0 and tempo > 0:
+            spans.append((60_000_000 / tempo, beats))
+    if not spans:
+        return None
+    spans.sort()
+    total = sum(beats for _, beats in spans)
+
+    def percentile(share: float) -> float:
+        seen = 0.0
+        for bpm, beats in spans:
+            seen += beats
+            if seen >= share * total:
+                return bpm
+        return spans[-1][0]
+
+    median, low, high = percentile(0.5), percentile(0.1), percentile(0.9)
+    return {"bpm": round(median), "min": round(low), "max": round(high),
+            "steady": (high - low) <= STEADY_SPREAD * median}
+
+
+def _meter(measures) -> list[int] | None:
+    counts: dict[tuple[int, int], int] = {}
+    meter = (4, 4)
+    for measure in measures:
+        meter = measure.time or meter
+        counts[meter] = counts.get(meter, 0) + 1
+    return list(max(counts.items(), key=lambda item: item[1])[0]) if counts else None
+
+
+# --- sections -------------------------------------------------------------------------------------------------------
+
+
+def _bar_labels(path, beats, measures, states) -> list[tuple]:
+    """Each bar's simple chord of every beat, to compare bars by."""
+    labels: list[list] = [[] for _ in measures]
+    starts = [m.start for m in measures]
+    for t, (start, _, _) in enumerate(beats):
+        index = bisect.bisect_right(starts, start) - 1
+        state = path[t]
+        labels[index].append(None if state is None else (states[state][0], CHORDS[states[state][1]][3]))
+    return [tuple(bar) for bar in labels]
+
+
+def _similarity(a: list[tuple], b: list[tuple]) -> float:
+    beats_a = [label for bar in a for label in bar]
+    beats_b = [label for bar in b for label in bar]
+    longest = max(len(beats_a), len(beats_b))
+    if not longest:
+        return 1.0
+    return sum(1 for x, y in zip(beats_a, beats_b) if x == y and x is not None) / longest
+
+
+def _group_phrases(phrases: list[list[tuple]]) -> tuple[list[int | None], int]:
+    """A group for each phrase, the first phrase of each group its example; and how many phrases repeat."""
+    examples: list[list[tuple]] = []
+    sizes: list[int] = []
+    groups: list[int | None] = []
+    for phrase in phrases:
+        if all(label is None for bar in phrase for label in bar):
+            groups.append(None)
+            continue
+        found = None
+        best = SAME_PHRASE
+        for index, example in enumerate(examples):
+            similarity = _similarity(phrase, example)
+            if similarity >= best:
+                found, best = index, similarity
+        if found is None and len(examples) < MAX_GROUPS:
+            examples.append(phrase)
+            sizes.append(0)
+            found = len(examples) - 1
+        if found is not None:
+            sizes[found] += 1
+        groups.append(found)
+    return groups, sum(size for size in sizes if size > 1)
+
+
+def _merge_runs(symbols: list) -> tuple[list, dict]:
+    """Runs of symbols that repeat, each made one symbol, longest and most repeated first: AA B AA B -> X X."""
+    rules: dict = {}
+    for _ in range(MAX_MERGES):
+        best = None
+        for n in range(MAX_NGRAM, 1, -1):
+            counts: dict[tuple, list[int]] = {}
+            for i in range(len(symbols) - n + 1):
+                run = tuple(symbols[i:i + n])
+                # Runs of phrases only, never of runs: a verse and the chorus after it stay two sections.
+                if not all(isinstance(symbol, int) for symbol in run):
+                    continue
+                places = counts.setdefault(run, [])
+                if not places or places[-1] + n <= i:
+                    places.append(i)
+            for run, places in counts.items():
+                gain = n * (len(places) - 1)
+                if len(places) > 1 and (best is None or gain > best[0]):
+                    best = (gain, run, places)
+        if best is None:
+            break
+        _, run, places = best
+        symbol = ("run", len(rules))
+        rules[symbol] = run
+        merged, i, at = [], 0, set(places)
+        while i < len(symbols):
+            if i in at:
+                merged.append(symbol)
+                i += len(run)
+            else:
+                merged.append(symbols[i])
+                i += 1
+        symbols = merged
+    return symbols, rules
+
+
+def _length(symbol, rules) -> int:
+    return sum(_length(part, rules) for part in rules[symbol]) if symbol in rules else 1
+
+
+def _sections(labels: list[tuple], metered: bool) -> list[dict]:
+    """Sections of the bars: (start bar, end bar, group, name), names guessed."""
+    if not metered or not labels:
+        return []
+    bars = len(labels)
+    best = None
+    for offset in range(min(PHRASE_BARS, bars)):
+        phrases = [labels[i:i + PHRASE_BARS] for i in range(offset, bars, PHRASE_BARS)]
+        groups, repeated = _group_phrases(phrases)
+        if best is None or repeated > best[0]:
+            best = (repeated, offset, groups)
+    _, offset, groups = best
+    # A phrase in no group (silence) is its own symbol, never part of a run.
+    symbols = [group if group is not None else None for group in groups]
+    merged, rules = _merge_runs(symbols)
+    spans = []
+    if offset:
+        spans.append([0, offset, ("lead",)])
+    position = offset
+    for symbol in merged:
+        length = min(_length(symbol, rules) * PHRASE_BARS, bars - position)
+        if length <= 0:
+            break
+        key = symbol if symbol is not None else ("silence", position)
+        # Consecutive same sections stay apart (a chorus sung twice), but silence joins what it follows.
+        if symbol is None and spans:
+            spans[-1][1] += length
+        else:
+            spans.append([position, position + length, key])
+        position += length
+    return _name(spans)
+
+
+def _name(spans: list[list]) -> list[dict]:
+    """Names for the sections: the most repeated that returns latest is the chorus, the repeated one before it the
+    verse, one that comes once between them the bridge, and what starts or ends the song alone its intro or outro."""
+    keys = [span[2] for span in spans]
+    count: dict = {}
+    for key in keys:
+        count[key] = count.get(key, 0) + 1
+    repeated = [key for key in dict.fromkeys(keys) if count[key] > 1]
+    last_place = {key: i for i, key in enumerate(keys)}
+    first_place = {key: keys.index(key) for key in count}
+    length = {key: span[1] - span[0] for span in spans for key in [span[2]]}
+    chorus = max(repeated, key=lambda key: (count[key], last_place[key], length[key]), default=None)
+    verse = None
+    if chorus is not None:
+        before = [key for key in repeated if key != chorus and first_place[key] < first_place[chorus]]
+        verse = max(before, key=lambda key: (length[key] * count[key], -first_place[key]), default=None)
+    names: dict = {}
+    if chorus is not None:
+        names[chorus] = "chorus"
+    if verse is not None:
+        names[verse] = "verse"
+    # What always comes just before the chorus, short, and not the verse: the pre-chorus.
+    for key in repeated:
+        if key in names:
+            continue
+        follows = [keys[i + 1] if i + 1 < len(keys) else None for i, k in enumerate(keys) if k == key]
+        if chorus is not None and all(f == chorus for f in follows) and length[key] <= 2 * PHRASE_BARS:
+            names[key] = "pre_chorus"
+    first_chorus = first_place.get(chorus, len(keys))
+    # The bridge: after the first chorus, before the end, and only in one place (once, or repeated back to back).
+    in_one_place = {key for key in count if last_place[key] - first_place[key] == count[key] - 1}
+    middle = [i for i, key in enumerate(keys) if key in in_one_place and key not in names
+              and first_chorus < first_place[key] and last_place[key] < len(keys) - 1]
+    bridge = max((keys[i] for i in middle), key=lambda key: (length[key] * count[key], -first_place[key]), default=None)
+    sections = []
+    numbers: dict[str, int] = {}
+    group_index: dict = {}
+    for i, (start, end, key) in enumerate(spans):
+        if key in names:
+            name = names[key]
+        elif i == 0 and count[key] == 1 and len(spans) > 1:
+            name = "intro"
+        elif i == len(spans) - 1 and count[key] == 1 and len(spans) > 1:
+            name = "outro"
+        elif bridge is not None and key == bridge:
+            name = "bridge"
+        elif count[key] > 1 or end - start <= PHRASE_BARS:
+            name = "interlude"
+        else:
+            name = "section"
+        group = group_index.setdefault(key, len(group_index))
+        numbers[name] = numbers.get(name, 0) + 1
+        section = {"name": name, "number": numbers[name], "group": group, "start": start, "end": end}
+        first = next(j for j, other in enumerate(spans) if other[2] == key)
+        if first != i:
+            section["repeat_of"] = first
+        sections.append(section)
+    # A name that comes once is not numbered ("bridge", not "bridge 1").
+    for section in sections:
+        if numbers[section["name"]] == 1:
+            section["number"] = 0
+    return sections
+
+
+# --- the chart ------------------------------------------------------------------------------------------------------
+
+
+class TooLong(Exception):
+    """More beats than MAX_BEATS: no chart."""
+
+
+def chart(notes, onsets: list[int], step: float, measures, tempos, ticks_per_beat: int, divisions: int,
+          fifths: int, mode: str, midi_key: bool, seconds_at) -> dict:
+    """The chord chart of notes (with .pitch, .start, .end in grid steps of step ticks), whose onsets in ticks
+    are onsets, on measures (.start, .length, .time), in the key (fifths, mode), which the file itself gave when
+    midi_key; seconds_at gives a grid step's time."""
+    metered = _metered(onsets, step, tempos)
+    beats = _beats(measures, divisions, metered)
+    if len(beats) > MAX_BEATS:
+        raise TooLong()
+    weights, basses = _profiles(notes, beats)
+    states = _states(fifths, mode)
+    path = _decode(weights, basses, beats, states)
+
+    tonic = tonic_of(fifths, mode)
+    totals = [0.0] * 12
+    for w in weights:
+        for pc in range(12):
+            totals[pc] += w[pc]
+    key = _key_json(tonic, mode)
+    if not midi_key:
+        scores = key_scores(totals)
+        relative = ((tonic + 9) % 12, "minor") if mode == "major" else ((tonic + 3) % 12, "major")
+        if scores[(tonic, mode)] - scores[relative] < RELATIVE_MARGIN:
+            key["relative"] = _key_json(*relative)
+
+    labels = _bar_labels(path, beats, measures, states)
+    sections = _sections(labels, metered)
+    measure_starts = [m.start for m in measures]
+    # A section whose own key is clearly another: its chords are spelled in it.
+    spellings: list[tuple[int, int, Spelling]] = []
+    if not midi_key:
+        beat_starts = [start for start, _, _ in beats]
+        for section in sections:
+            if section["end"] - section["start"] < KEY_CHANGE_BARS:
+                continue
+            first = bisect.bisect_left(beat_starts, measures[section["start"]].start)
+            last = bisect.bisect_left(beat_starts, measures[section["end"] - 1].start + measures[section["end"] - 1].length)
+            local = [0.0] * 12
+            for w in weights[first:last]:
+                for pc in range(12):
+                    local[pc] += w[pc]
+            scores = key_scores(local)
+            own = max(scores, key=lambda k: (scores[k], k[1] == "major", -k[0]))
+            if own != (tonic, mode) and scores[own] - scores[(tonic, mode)] >= KEY_CHANGE_MARGIN:
+                section["key"] = _key_json(*own)
+                spellings.append((first, last, Spelling(fifths_of(*own), own[1])))
+    song_spelling = Spelling(fifths, mode)
+
+    firsts = [first for first, _, _ in spellings]
+
+    def spelling_at(t: int) -> Spelling:
+        index = bisect.bisect_right(firsts, t) - 1
+        if index >= 0 and t < spellings[index][1]:
+            return spellings[index][2]
+        return song_spelling
+
+    table: list[dict] = []
+    index_of: dict[tuple, int] = {}
+    changes = []
+    t = 0
+    while t < len(path):
+        end = t + 1
+        while end < len(path) and path[end] == path[t]:
+            end += 1
+        state = path[t]
+        chord = None
+        if state is not None:
+            root, quality, _, _ = states[state]
+            bass = _slash(path, basses, t, end, root)
+            spelling = spelling_at(t)
+            entry = (spelling.name(root), quality, None if bass is None else spelling.name(bass))
+            if entry not in index_of:
+                code, _, _, simple = CHORDS[quality]
+                item = {"root": entry[0], "root_pc": root, "quality": code, "simple": simple}
+                if bass is not None:
+                    item["bass"], item["bass_pc"] = entry[2], bass
+                index_of[entry] = len(table)
+                table.append(item)
+            chord = index_of[entry]
+        start = beats[t][0]
+        changes.append({"measure": bisect.bisect_right(measure_starts, start) - 1, "start": start,
+                        "seconds": seconds_at(start), "chord": chord})
+        t = end
+
+    end_tick = max((note.end for note in notes), default=0) * step
+    return {
+        "metered": metered,
+        "key": key,
+        "tempo": _tempo(tempos, ticks_per_beat, round(end_tick)) if metered else None,
+        "meter": _meter(measures) if metered else None,
+        "chords": table,
+        "changes": changes,
+        "sections": sections,
+    }
