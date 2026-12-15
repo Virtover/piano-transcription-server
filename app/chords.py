@@ -9,7 +9,14 @@ they sound there (a held note fades over the next beats), and the lowest
 note sounding, the bass. Every chord of CHORDS on every root is scored
 against them, and a Viterbi pass picks the sequence that fits best with a
 cost for every change, higher off the strong beats: melody notes and passing
-tones average out over a chord's beats instead of changing it.
+tones average out over a chord's beats instead of changing it. A change
+where a new bass is struck costs little, so a chord of one beat is heard.
+Notes sound as long as the sustain pedal holds them (app.sheet_music gives
+them so), and a short silence keeps the chord before it.
+
+Lines: with the song's lyrics (a job's captions, app.lyrics), the chart's
+lines start where its lyric lines do, snapped to the nearest bar, or without
+bars to the nearest beat, a chord split there if it goes on.
 
 Bars: in a result with a tempo map (app/transcription/tempo.py) every beat
 of the recording is a quarter note and the bars follow its downbeats, so a
@@ -37,28 +44,35 @@ MAJOR_PROFILE = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.2
 MINOR_PROFILE = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
 
 # Chord qualities: (code, intervals from the root, cost per beat, the simple chart's code). The cost is what an
-# extra tone must outweigh: a seventh or ninth sounds through a chord's beats, not in one melody note.
+# extra tone must outweigh: a seventh or ninth sounds through a chord's beats, not in one melody note. Pianists
+# colour plain chords with sixths, sevenths, and ninths that a chord sheet does not write, so the costs are high:
+# on real recordings (scripts/chord_eval.py) lower ones named most chords with a tone their sheets did not have.
 CHORDS = [
     ("", (0, 4, 7), 0.0, ""),
     ("m", (0, 3, 7), 0.0, "m"),
-    ("7", (0, 4, 7, 10), 0.14, "7"),
-    ("maj7", (0, 4, 7, 11), 0.16, ""),
-    ("m7", (0, 3, 7, 10), 0.14, "m"),
-    ("sus4", (0, 5, 7), 0.12, ""),
-    ("sus2", (0, 2, 7), 0.14, ""),
-    ("dim", (0, 3, 6), 0.16, "m"),
-    ("add9", (0, 2, 4, 7), 0.16, ""),
-    ("madd9", (0, 2, 3, 7), 0.16, "m"),
+    ("7", (0, 4, 7, 10), 0.38, "7"),
+    ("maj7", (0, 4, 7, 11), 0.38, ""),
+    ("m7", (0, 3, 7, 10), 0.3, "m"),
+    ("sus4", (0, 5, 7), 0.38, ""),
+    ("sus2", (0, 2, 7), 0.5, ""),
+    ("dim", (0, 3, 6), 0.38, "m"),
+    ("add9", (0, 2, 4, 7), 0.6, ""),
+    ("madd9", (0, 2, 3, 7), 0.6, "m"),
 ]
 # The bass on the chord's root, or on another of its tones (an inversion).
-BASS_ROOT = 0.25
+BASS_ROOT = 0.4
 BASS_TONE = 0.08
 # A chord of the key's scale is likelier than one outside it.
-DIATONIC = 0.06
-# The cost of a change on the bar's first beat, on its middle, and on another beat.
-CHANGE_BAR = 0.3
-CHANGE_HALF = 0.45
-CHANGE_BEAT = 0.6
+DIATONIC = 0.12
+# The cost of a change on the bar's first beat, on its middle, and on another beat. A chord sheet changes
+# chords by the bar or half bar; a change on another beat must be clear.
+CHANGE_BAR = 0.5
+CHANGE_HALF = 1.0
+CHANGE_BEAT = 2.0
+# The most a change costs where a new bass is struck: a chord of one beat (D . . F#m7) is struck, with its bass.
+CHANGE_BASS = 0.6
+# The share of that cost a change of quality on the same root pays (Csus4 C, D Dmaj7).
+SAME_ROOT_CHANGE = 0.5
 # The most beats a chart is made of: 3,000 bars of eight beats. An odd meter can make many more (255/16), and the
 # decoding's work grows with them: past this, the sheet music comes without a chart.
 MAX_BEATS = 24_000
@@ -68,10 +82,13 @@ UNMETERED_CHANGE = 0.6
 # MAX_SUSTAIN beats: a chord held through two bars still counts in the second, and each note costs a bounded amount.
 SUSTAIN = (1.0, 0.6, 0.35, 0.2)
 MAX_SUSTAIN = 16
+# A silence shorter than this many beats between two chords keeps the chord before it.
+GAP_BEATS = 8
 # A beat quieter than this share of the usual beat counts for less, and a silent one is no chord.
 QUIET = 0.5
-# Below middle C's E, a note can be the bass; from the C above middle C, it is the melody's and counts for less.
-BASS_BELOW = 64
+# Below the A under middle C, a note can be the bass; from the C above middle C, it is the melody's and counts
+# for less.
+BASS_BELOW = 57
 MELODY_FROM = 72
 MELODY_WEIGHT = 0.5
 # A chord's bass is written (D/F#) when the same other note is its bass this share of its beats.
@@ -92,6 +109,8 @@ MAX_MERGES = 64
 # A section's key is written when it differs from the song's by this much in correlation, over this many bars.
 KEY_CHANGE_MARGIN = 0.1
 KEY_CHANGE_BARS = 8
+# The most lyric lines a chart's lines follow (app.lyrics keeps no more).
+MAX_LYRIC_LINES = 3000
 # Major and relative minor this close are both named (F major / D minor).
 RELATIVE_MARGIN = 0.12
 
@@ -201,13 +220,19 @@ def _beats(measures, divisions: int, metered: bool = True) -> list[tuple[int, in
     return beats
 
 
-def _profiles(notes, beats) -> tuple[list[list[float]], list[int | None]]:
-    """Each beat's pitch-class weights, and its bass's pitch class (None when no low note sounds)."""
+def _profiles(notes, beats) -> tuple[list[list[float]], list[int | None], list[bool]]:
+    """Each beat's pitch-class weights, its bass's pitch class (None when no low note sounds), and whether a
+    new bass is struck on it: a low note, on the beat's first half, not the bass before."""
     starts = [start for start, _, _ in beats]
     weights = [[0.0] * 12 for _ in beats]
     lowest: list[int | None] = [None] * len(beats)
+    struck: list[int | None] = [None] * len(beats)
     for note in notes:
         first = max(0, bisect.bisect_right(starts, note.start) - 1)
+        if note.pitch < BASS_BELOW and first < len(beats):
+            start, end, _ = beats[first]
+            if 2 * (note.start - start) < end - start and (struck[first] is None or note.pitch < struck[first]):
+                struck[first] = note.pitch
         for k, index in enumerate(range(first, min(first + MAX_SUSTAIN, len(beats)))):
             start, end, _ = beats[index]
             overlap = min(end, note.end) - max(start, note.start)
@@ -216,7 +241,9 @@ def _profiles(notes, beats) -> tuple[list[list[float]], list[int | None]]:
             weights[index][note.pitch % 12] += overlap * SUSTAIN[min(k, len(SUSTAIN) - 1)] * (MELODY_WEIGHT if note.pitch >= MELODY_FROM else 1.0)
             if note.pitch < BASS_BELOW and (lowest[index] is None or note.pitch < lowest[index]):
                 lowest[index] = note.pitch
-    return weights, [None if pitch is None else pitch % 12 for pitch in lowest]
+    basses = [None if pitch is None else pitch % 12 for pitch in lowest]
+    moves = [pitch is not None and (t == 0 or basses[t - 1] != pitch % 12) for t, pitch in enumerate(struck)]
+    return weights, basses, moves
 
 
 # --- chords ---------------------------------------------------------------------------------------------------------
@@ -234,7 +261,7 @@ def _states(fifths: int, mode: str) -> list[tuple[int, int, tuple[int, ...], flo
     return states
 
 
-def _decode(weights, basses, beats, states) -> list[int | None]:
+def _decode(weights, basses, beats, states, moves=None) -> list[int | None]:
     """The state of every beat (None for no chord): the best sequence of chords, paying for each change."""
     if not beats:
         return []
@@ -246,17 +273,29 @@ def _decode(weights, basses, beats, states) -> list[int | None]:
     score = [0.0] * (none + 1)
     back: list[bytes] = []
     best_index = [0] * len(beats)
+    qualities = len(CHORDS)
+    root_best: list[list[int] | None] = [None] * len(beats)
     for t, (weight, bass) in enumerate(zip(weights, basses)):
         energy = energies[t]
         if t:
             best = max(range(none + 1), key=score.__getitem__)
             best_index[t] = best
-            leave = score[best] - beats[t][2]
+            change = min(beats[t][2], CHANGE_BASS) if moves is not None and moves[t] else beats[t][2]
+            leave = score[best] - change
+            # Another quality on the same root (Csus4 C) is less of a change than another chord.
+            roots = [max(range(r * qualities, (r + 1) * qualities), key=score.__getitem__) for r in range(12)]
+            root_best[t] = roots
+            turn = change * SAME_ROOT_CHANGE
             came = bytearray(none + 1)
             for s in range(none + 1):
                 if leave > score[s]:
                     score[s] = leave
                     came[s] = 1
+            for s in range(none):
+                origin = roots[s // qualities]
+                if score[origin] - turn > score[s]:
+                    score[s] = score[origin] - turn
+                    came[s] = 2
             back.append(bytes(came))
         if energy <= 0:
             for s in range(none):
@@ -275,9 +314,29 @@ def _decode(weights, basses, beats, states) -> list[int | None]:
     state = max(range(none + 1), key=score.__getitem__)
     for t in range(len(beats) - 1, -1, -1):
         path[t] = None if state == none else state
-        if t and back[t - 1][state]:
+        if t and back[t - 1][state] == 1:
             state = best_index[t]
+        elif t and back[t - 1][state] == 2:
+            state = root_best[t][state // qualities]
     return path
+
+
+def _fill_gaps(path: list[int | None], beats_limit: int) -> list[int | None]:
+    """A short silence inside the music keeps the chord before it, as a chord sheet writes it: a rest or a
+    breath is no "no chord". A gap of beats_limit beats or more, and silence before the first chord, stay."""
+    filled = list(path)
+    t = 0
+    while t < len(filled):
+        if filled[t] is not None or t == 0:
+            t += 1
+            continue
+        end = t
+        while end < len(filled) and filled[end] is None:
+            end += 1
+        if end < len(filled) and end - t < beats_limit and filled[t - 1] is not None:
+            filled[t:end] = [filled[t - 1]] * (end - t)
+        t = end
+    return filled
 
 
 def _slash(path, basses, start: int, end: int, root: int) -> int | None:
@@ -618,6 +677,98 @@ def _by_changes(tokens: list) -> tuple[list[list[int]], list[dict]]:
     return [[start, end] for start, end, _ in lines], [section for _, _, section in spans]
 
 
+# --- lines of lyrics ------------------------------------------------------------------------------------------------
+
+
+def _nearest(times: list[float], second: float) -> int:
+    """The index of the time in times (ascending) nearest to second."""
+    index = bisect.bisect_left(times, second)
+    if index == len(times) or (index and second - times[index - 1] <= times[index] - second):
+        index -= 1
+    return index
+
+
+def _usable_starts(lyric_starts, end_seconds: float) -> list[tuple[float, int]]:
+    """The lyric lines' starts as (seconds, line index), in time order, only those within the music, and no more
+    than MAX_LYRIC_LINES."""
+    starts = []
+    for index, second in enumerate(lyric_starts[:MAX_LYRIC_LINES]):
+        if (isinstance(second, (int, float)) and not isinstance(second, bool) and math.isfinite(second)
+                and 0 <= second < end_seconds):
+            starts.append((float(second), index))
+    starts.sort()
+    return starts
+
+
+def _cut(edges: list[int], count: int, lyrics_at: dict[int, list[int]], longest: int, piece: int):
+    """Lines from edges (their starts) up to count: each with the lyric lines that start in it, and a line
+    longer than longest, past its lyrics, cut in pieces of piece."""
+    lines, line_lyrics = [], []
+    edges = sorted({edge for edge in edges if 0 <= edge < count})
+    for start, end in zip(edges, edges[1:] + [count]):
+        first = True
+        while start < end:
+            stop = end if end - start <= longest else start + piece
+            lines.append([start, stop])
+            line_lyrics.append(lyrics_at.get(start, []) if first else [])
+            first = False
+            start = stop
+    return lines, line_lyrics
+
+
+def _bar_lines(measures, sections: list[dict], lyric_starts, seconds_at) -> tuple[list[list[int]], list[list[int]]]:
+    """Lines of bars that follow the lyrics: a line starts at the bar nearest each lyric line's start (a pickup
+    before the bar belongs to it, as a chord sheet writes it), and at each section; lines without words are cut
+    in phrases. Each line with the indices of the lyric lines it holds."""
+    times = [measure.seconds for measure in measures]
+    last = measures[-1]
+    lyrics_at: dict[int, list[int]] = {}
+    for second, index in _usable_starts(lyric_starts, seconds_at(last.start + last.length)):
+        lyrics_at.setdefault(_nearest(times, second), []).append(index)
+    edges = [0, *lyrics_at, *(section["start"] for section in sections)]
+    return _cut(edges, len(measures), lyrics_at, 2 * PHRASE_BARS, PHRASE_BARS)
+
+
+def _change_lines(changes: list[dict], sections: list[dict], beats, lyric_starts, seconds_at):
+    """The same without bars, in chord changes: a lyric line starting within a chord splits it in two changes of
+    the same chord, the line starting with the second (a chord sheet writes the chord again on a new line).
+    Changes, sections (renumbered to the new changes), lines, and each line's lyric lines."""
+    if not changes:
+        return changes, sections, [], []
+    beat_starts = [start for start, _, _ in beats]
+    beat_times = [seconds_at(start) for start in beat_starts]
+    end_seconds = seconds_at(beats[-1][1])
+    change_starts = [change["start"] for change in changes]
+    splits: dict[int, list[int]] = {}      # grid position -> lyric line indices
+    for second, index in _usable_starts(lyric_starts, end_seconds):
+        position = beat_starts[_nearest(beat_times, second)]
+        # A change within a beat of the line's start is where it starts.
+        at = bisect.bisect_right(change_starts, position) - 1
+        nearby = [c for c in (at, at + 1) if 0 <= c < len(changes)
+                  and abs(change_starts[c] - position) <= beats[0][1] - beats[0][0]]
+        if nearby:
+            position = change_starts[min(nearby, key=lambda c: abs(change_starts[c] - position))]
+        splits.setdefault(max(position, change_starts[0]), []).append(index)
+    new_changes, old_to_new = [], []
+    lyrics_at: dict[int, list[int]] = {}
+    for old, change in enumerate(changes):
+        following = change_starts[old + 1] if old + 1 < len(changes) else beats[-1][1]
+        old_to_new.append(len(new_changes))
+        new_changes.append(change)
+        if change["start"] in splits:
+            lyrics_at[len(new_changes) - 1] = splits[change["start"]]
+        inner = sorted(position for position in splits if change["start"] < position < following)
+        for position in inner:
+            lyrics_at[len(new_changes)] = splits[position]
+            new_changes.append({**change, "start": position, "seconds": seconds_at(position)})
+    old_to_new.append(len(new_changes))
+    new_sections = [{**section, "start": old_to_new[section["start"]], "end": old_to_new[section["end"]]}
+                    for section in sections]
+    edges = [0, *lyrics_at, *(section["start"] for section in new_sections)]
+    lines, line_lyrics = _cut(edges, len(new_changes), lyrics_at, 2 * LINE_CHORDS, LINE_CHORDS)
+    return new_changes, new_sections, lines, line_lyrics
+
+
 # --- the chart ------------------------------------------------------------------------------------------------------
 
 
@@ -626,17 +777,18 @@ class TooLong(Exception):
 
 
 def chart(notes, onsets: list[int], step: float, measures, tempos, ticks_per_beat: int, divisions: int,
-          fifths: int, mode: str, midi_key: bool, seconds_at) -> dict:
+          fifths: int, mode: str, midi_key: bool, seconds_at, lyric_starts=None) -> dict:
     """The chord chart of notes (with .pitch, .start, .end in grid steps of step ticks), whose onsets in ticks
-    are onsets, on measures (.start, .length, .time), in the key (fifths, mode), which the file itself gave when
-    midi_key; seconds_at gives a grid step's time."""
+    are onsets, on measures (.start, .length, .time, .seconds), in the key (fifths, mode), which the file itself
+    gave when midi_key; seconds_at gives a grid step's time. With lyric_starts, the start in seconds of each
+    lyric line, the chart's lines follow them."""
     metered = _metered(onsets, step, tempos)
     beats = _beats(measures, divisions, metered)
     if len(beats) > MAX_BEATS:
         raise TooLong()
-    weights, basses = _profiles(notes, beats)
+    weights, basses, moves = _profiles(notes, beats)
     states = _states(fifths, mode)
-    path = _decode(weights, basses, beats, states)
+    path = _fill_gaps(_decode(weights, basses, beats, states, moves), GAP_BEATS)
 
     tonic = tonic_of(fifths, mode)
     totals = [0.0] * 12
@@ -709,12 +861,21 @@ def chart(notes, onsets: list[int], step: float, measures, tempos, ticks_per_bea
                         "seconds": seconds_at(start), "chord": chord})
         t = end
 
-    lines = None
+    lines = line_lyrics = None
     if not metered:
         # No bars to follow: lines and sections of the changes themselves, so the chart is still read in phrases.
         tokens = [None if c["chord"] is None else (table[c["chord"]]["root_pc"], table[c["chord"]]["simple"])
                   for c in changes]
         lines, sections = _by_changes(tokens)
+        if lyric_starts:
+            changes, sections, lyric_lines, lyric_indices = _change_lines(changes, sections, beats, lyric_starts,
+                                                                          seconds_at)
+            if any(lyric_indices):
+                lines, line_lyrics = lyric_lines, lyric_indices
+    elif lyric_starts and measures:
+        bar_lines, lyric_indices = _bar_lines(measures, sections, lyric_starts, seconds_at)
+        if any(lyric_indices):
+            lines, line_lyrics = bar_lines, lyric_indices
 
     end_tick = max((note.end for note in notes), default=0) * step
     return {
@@ -727,5 +888,8 @@ def chart(notes, onsets: list[int], step: float, measures, tempos, ticks_per_bea
         "sections": sections,
         # What sections count: bars, or (not metered) chord changes, which lines group.
         "section_unit": "bars" if metered else "changes",
+        # Lines: bars (metered) or chord changes, [first, end), as a chord sheet's lines; with lyrics, the lyric
+        # lines each holds.
         **({"lines": lines} if lines is not None else {}),
+        **({"line_lyrics": line_lyrics} if line_lyrics is not None else {}),
     }

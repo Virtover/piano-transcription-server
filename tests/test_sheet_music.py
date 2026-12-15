@@ -425,3 +425,34 @@ def test_a_jobs_level_too_large_or_gone(api_context, tmp_path):
     tasks.redis.hset(tasks.job_key(gone), "result", str(outside))
     response = client.get(f"/api/transcriptions/{gone}/sheet-music")
     assert response.status_code == 500 and response.json()["detail"] == "Invalid result path"
+
+
+def test_a_jobs_chart_lines_follow_its_lyrics(api_context, monkeypatch):
+    import json
+    from app import variants
+    from tests import chord_songs
+
+    client, settings, _ = api_context
+    beats, _ = chord_songs.song_beats(chord_songs.GLEBOKO_TAK, chord_songs.GLEBOKO_TAK_FORM)
+    data = chord_songs.midi(beats[:64])
+    job_id = stored_job(settings, files={"raw": data, "full": data}, lyrics="1")
+    folder = Path(settings.service.data_dir) / "jobs" / job_id
+    lines = [{"start": 6.9, "end": 9.0, "text": "a"}, {"start": 13.8, "end": 16.0, "text": "b"}]
+    (folder / variants.LYRICS_FILE_NAME).write_text(json.dumps({"source": "captions", "lines": lines}))
+    url = f"/api/transcriptions/{job_id}/sheet-music"
+
+    chart = client.get(url).json()["chart"]
+    assert [words for words in chart["line_lyrics"] if words] == [[0], [1]]
+    assert len(chart["lines"]) == len(chart["line_lyrics"])
+    # MusicXML has no lines; a job without lyrics, or lyrics that cannot be read, only has none either.
+    assert client.get(url + "?format=musicxml").status_code == 200
+    (folder / variants.LYRICS_FILE_NAME).write_text("{not json")
+    assert "lines" not in client.get(url).json()["chart"]
+    (folder / variants.LYRICS_FILE_NAME).write_text(json.dumps({"lines": [{"start": "x"}, 7, {"start": 7.0}]}))
+    assert [w for w in client.get(url).json()["chart"]["line_lyrics"] if w] == [[2]]
+    from app.worker import tasks
+    tasks.redis.hdel(tasks.job_key(job_id), "lyrics")
+    assert "lines" not in client.get(url).json()["chart"]
+
+    # The file sent to POST /api/sheet-music has no lyrics.
+    assert "lines" not in client.post("/api/sheet-music", content=data).json()["chart"]

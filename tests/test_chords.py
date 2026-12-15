@@ -286,3 +286,119 @@ def test_a_chart_without_bars_is_still_written_in_lines_and_sections():
 def test_a_metered_chart_counts_its_sections_in_bars():
     chart = chart_of(songs.midi(GLEBOKO_BEATS))
     assert chart["section_unit"] == "bars" and "lines" not in chart
+
+
+# --- the pedal, gaps, and lines of lyrics ------------------------------------------------------------------------
+
+
+def pedal(beat: float, down: bool) -> tuple[float, mido.Message]:
+    return beat, mido.Message("control_change", control=sheet_music.SUSTAIN_PEDAL, value=127 if down else 0)
+
+
+def test_the_pedal_holds_notes_for_the_chart_only(monkeypatch):
+    # A broken chord, each tone struck short and held by the pedal to the bar's end: the chart hears them sound
+    # together; the score keeps the notes as played.
+    notes = [(beat, beat + 0.25, pitch) for beat, pitch in enumerate((45, 60, 64, 67))]
+    data = midi_bytes(notes, [pedal(0, True), pedal(3.9, False), (0, mido.MetaMessage("set_tempo", tempo=500_000))])
+    heard = []
+    chart = chords.chart
+    monkeypatch.setattr(chords, "chart", lambda notes, *args: heard.extend(notes) or chart(notes, *args))
+    score = sheet_music.generate(data)
+    step = sheet_music.DIVISIONS
+    assert [(n.pitch, n.start, n.end) for n in heard] == [(45, 0, 4 * step), (60, step, 4 * step),
+                                                          (64, 2 * step, 4 * step), (67, 3 * step, 4 * step)]
+    assert {e.duration for e in score.events if e.notes} == {1}     # sixteenths, as played
+
+
+def test_held_ends_stop_at_the_pedal_or_the_same_key():
+    raw = [(0, 100, 60, 0), (200, 300, 60, 0), (0, 100, 64, 0), (0, 100, 67, 1)]
+    pedals = [(0, 50, 1000)]
+    # 60 held until it is struck again, then until the pedal is up; 64 until the pedal; channel 1 has none.
+    assert sheet_music._held_ends(raw, pedals) == [200, 1000, 1000, 100]
+    assert sheet_music._held_ends(raw, []) == [100, 300, 100, 100]
+
+
+def test_a_short_silence_keeps_its_chord():
+    notes = [(0, 4, 48), (0, 4, 60), (0, 4, 64), (0, 4, 67), (6, 12, 50), (6, 12, 62), (6, 12, 65), (6, 12, 69)]
+    chart = chart_of(midi_bytes(notes, [(0, mido.MetaMessage("set_tempo", tempo=500_000))]))
+    assert [chord_at(chart, beat * 4) for beat in (0, 4, 5, 6)] == ["C", "C", "C", "Dm"]
+
+
+def bar_seconds(score, bar: int, beats: float = 0.0) -> float:
+    measure = score.measures[bar]
+    following = score.measures[bar + 1].seconds if bar + 1 < len(score.measures) else score.seconds
+    return measure.seconds + (following - measure.seconds) * beats / 4
+
+
+def test_lines_follow_the_lyrics_in_bars():
+    data = songs.midi(GLEBOKO_BEATS, drift=0.1, wobble=0.04)
+    score = sheet_music.generate(data)
+    # Lines sung from bar 4 (a pickup an eighth before it), bar 6, bar 8 on its second beat, and two in bar 10.
+    starts = [bar_seconds(score, 3, 3.5), bar_seconds(score, 6), bar_seconds(score, 8, 1),
+              bar_seconds(score, 10, 0.2), bar_seconds(score, 10, 1.4)]
+    chart = sheet_music.generate(data, lyric_starts=starts).chart
+    lines, lyrics = chart["lines"], chart["line_lyrics"]
+    assert [line for line, words in zip(lines, lyrics) if words] == [[4, 6], [6, 8], [8, 10], [10, 12]]
+    assert [words for words in lyrics if words] == [[0], [1], [2], [3, 4]]
+    # Lines cover every bar in order, none longer than two phrases, and break at every section.
+    assert lines[0][0] == 0 and lines[-1][1] == len(score.measures)
+    assert all(a[1] == b[0] for a, b in zip(lines, lines[1:]))
+    assert all(end - start <= 2 * chords.PHRASE_BARS for start, end in lines)
+    assert {s["start"] for s in chart["sections"]} <= {start for start, _ in lines}
+    # Without lyrics, the chart has no lines of its own; the score is the same either way.
+    plain = sheet_music.generate(data).chart
+    assert "lines" not in plain and "line_lyrics" not in plain
+    assert plain["changes"] == chart["changes"] and plain["sections"] == chart["sections"]
+
+
+def test_lines_follow_the_lyrics_without_bars():
+    data = songs.midi(GLEBOKO_BEATS, tempo_map=False, drift=0.1, wobble=0.04, jitter=0.08)
+    plain = sheet_music.generate(data).chart
+    assert plain["metered"] is False
+    changes = plain["changes"]
+    # A line starting with a change, and one starting halfway through a long chord.
+    long = max(range(len(changes) - 1), key=lambda i: changes[i + 1]["start"] - changes[i]["start"])
+    middle = (changes[long]["seconds"] + changes[long + 1]["seconds"]) / 2
+    chart = sheet_music.generate(data, lyric_starts=[changes[3]["seconds"] + 0.05, middle]).chart
+    new = chart["changes"]
+    assert len(new) == len(changes) + 1
+    starts = [change["start"] for change in new]
+    assert starts == sorted(set(starts))
+    split = next(i for i, change in enumerate(new) if change not in changes)
+    assert new[split]["chord"] == new[split - 1]["chord"]
+    lines, lyrics = chart["lines"], chart["line_lyrics"]
+    assert [line[0] for line, words in zip(lines, lyrics) if words] == [3, split]
+    assert lines[0][0] == 0 and lines[-1][1] == len(new) and all(a[1] == b[0] for a, b in zip(lines, lines[1:]))
+    for section in chart["sections"]:
+        assert 0 <= section["start"] < section["end"] <= len(new)
+        assert section["start"] in {start for start, _ in lines}
+
+
+def test_lyric_times_that_mean_nothing_are_left_out():
+    data = songs.midi(GLEBOKO_BEATS[:64])
+    hostile = [math.nan, math.inf, -1.0, 1e300, "1", None, True] + [5.0] * (chords.MAX_LYRIC_LINES + 10)
+    chart = sheet_music.generate(data, lyric_starts=hostile).chart
+    assert len(chart["line_lyrics"]) == len(chart["lines"])
+    indices = [i for words in chart["line_lyrics"] for i in words]
+    assert indices == list(range(7, chords.MAX_LYRIC_LINES))
+    # None of them usable: no lines, as without lyrics.
+    assert "lines" not in sheet_music.generate(data, lyric_starts=[math.nan, -3.0, 1e9]).chart
+
+
+def test_random_lyrics_make_lines_within_bounds():
+    rng = random.Random(5)
+    for tempo_map in (True, False):
+        data = songs.midi(GLEBOKO_BEATS[:96], tempo_map=tempo_map, jitter=0.1, seed=rng.randint(0, 99))
+        for _ in range(10):
+            starts = [rng.uniform(-5, 120) for _ in range(rng.randint(1, 60))]
+            score = sheet_music.generate(data, lyric_starts=starts)
+            chart = score.chart
+            units = len(score.measures) if chart["metered"] else len(chart["changes"])
+            lines = chart["lines"]
+            assert lines[0][0] == 0 and lines[-1][1] == units
+            assert all(start < end for start, end in lines) and all(a[1] == b[0] for a, b in zip(lines, lines[1:]))
+            if "line_lyrics" in chart:
+                assert sorted(i for words in chart["line_lyrics"] for i in words) == sorted(
+                    i for i, s in enumerate(starts) if 0 <= s < score.seconds)
+            for section in chart["sections"]:
+                assert 0 <= section["start"] < section["end"] <= units

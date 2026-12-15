@@ -100,7 +100,8 @@ def shutdown() -> None:
             _pool = None
 
 
-async def generate(data: bytes, title: str | None, musicxml: bool, background: bool = False) -> bytes:
+async def generate(data: bytes, title: str | None, musicxml: bool, background: bool = False,
+                   lyric_starts: list[float] | None = None) -> bytes:
     """The answer's body, made in a child while holding a slot; in the background, also one of BACKGROUND_SLOTS."""
     if background and not background_slots.acquire(blocking=False):
         raise Busy()
@@ -114,7 +115,7 @@ async def generate(data: bytes, title: str | None, musicxml: bool, background: b
         for _ in range(2):
             children = pool()
             try:
-                return await asyncio.wrap_future(children.submit(sheet_music.render, data, title, musicxml))
+                return await asyncio.wrap_future(children.submit(sheet_music.render, data, title, musicxml, lyric_starts))
             except BrokenProcessPool:
                 _replace_pool(children)
         logger.warning("A sheet music child ended at its limits on a %d-byte file", len(data))
@@ -179,16 +180,26 @@ def start_for_job(job_id: str) -> None:
         )
 
 
-async def job_sheet_music(request: Request, job_id: str, data_reader, title: str | None, musicxml: bool) -> Response:
+async def job_sheet_music(request: Request, job_id: str, data_reader, title: str | None, musicxml: bool,
+                          lyrics_reader=None) -> Response:
     """The answer for a job's own level: counted against the job, made on the
     background slots, never the user's limits. data_reader gives the level's
-    bytes (in a thread); it may raise SheetMusicError for a file too large."""
+    bytes (in a thread); it may raise SheetMusicError for a file too large.
+    lyrics_reader, if any, gives the start in seconds of each line of the
+    job's lyrics (in a thread), which the chord chart's lines follow; it is
+    extra, and a fault in it only leaves them out."""
     await run_in_threadpool(start_for_job, job_id)
     try:
         data = await run_in_threadpool(data_reader)
         if len(data) > sheet_music.MAX_MIDI_BYTES:
             raise sheet_music.SheetMusicError(f"The MIDI file is larger than {sheet_music.MAX_MIDI_BYTES // 1024} KB")
-        content = await generate(data, title, musicxml, background=True)
+        lyric_starts = None
+        if lyrics_reader is not None and not musicxml:
+            try:
+                lyric_starts = await run_in_threadpool(lyrics_reader)
+            except Exception:
+                logger.warning("No lyrics for the chord chart of job %s", job_id, exc_info=True)
+        content = await generate(data, title, musicxml, background=True, lyric_starts=lyric_starts)
     except Busy:
         # Not counted: it was never made, and the app comes back.
         await run_in_threadpool(redis.decr, JOB_KEY + job_id)

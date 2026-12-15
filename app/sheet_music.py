@@ -40,6 +40,9 @@ DIVISIONS = 4
 # Notes from middle C up are in the treble staff.
 SPLIT_PITCH = 60
 DRUM_CHANNEL = 9
+# The sustain pedal's controller, and the value from which it is down.
+SUSTAIN_PEDAL = 64
+PEDAL_DOWN = 64
 DEFAULT_TEMPO = 500_000
 TITLE_LIMIT = 200
 # A child process's limits (limit_process): many times what the largest file needs.
@@ -190,19 +193,29 @@ def _absolute(track) -> list[tuple[int, mido.Message]]:
 
 
 def _contents(midi: mido.MidiFile):
-    """The notes as (start tick, end tick, pitch), the tempos, the time
-    signatures, and the key signature, if any."""
+    """The notes as (start tick, end tick, pitch, channel), the tempos, the
+    time signatures, the key signature, if any, and the sustain pedal's
+    presses as (channel, down tick, up tick)."""
     notes = []
     tempos = []
     signatures = []
+    pedals = []
     key = None
     for track in midi.tracks:
         playing: dict[tuple[int, int], list[int]] = {}
+        pressed: dict[int, int] = {}
         last = 0
         for tick, message in _absolute(track):
             last = tick
             kind = message.type
-            if kind == "set_tempo":
+            if kind == "control_change" and message.control == SUSTAIN_PEDAL and message.channel != DRUM_CHANNEL:
+                if message.value >= PEDAL_DOWN:
+                    pressed.setdefault(message.channel, tick)
+                elif message.channel in pressed:
+                    pedals.append((message.channel, pressed.pop(message.channel), tick))
+                    if len(pedals) > MAX_NOTES:
+                        raise SheetMusicError(f"The MIDI file has more than {MAX_NOTES} pedal presses")
+            elif kind == "set_tempo":
                 tempos.append((tick, message.tempo))
             elif kind == "time_signature":
                 signatures.append((tick, message.numerator, message.denominator))
@@ -213,16 +226,43 @@ def _contents(midi: mido.MidiFile):
                 if kind == "note_on" and message.velocity > 0:
                     held.append(tick)
                 elif held:
-                    notes.append((held.pop(0), tick, message.note))
+                    notes.append((held.pop(0), tick, message.note, message.channel))
                 if len(notes) + len(held) > MAX_NOTES:
                     raise SheetMusicError(f"The MIDI file has more than {MAX_NOTES} notes")
-        # A note never released ends with its track.
-        notes.extend((start, last, pitch) for (_, pitch), starts in playing.items() for start in starts)
+        # A note never released ends with its track, and so does a pedal.
+        notes.extend((start, last, pitch, channel) for (channel, pitch), starts in playing.items() for start in starts)
+        pedals.extend((channel, down, last) for channel, down in pressed.items())
     if len(notes) > MAX_NOTES:
         raise SheetMusicError(f"The MIDI file has more than {MAX_NOTES} notes")
     if not notes:
         raise SheetMusicError("The MIDI file has no notes")
-    return notes, tempos, signatures, key
+    return notes, tempos, signatures, key, pedals
+
+
+def _held_ends(raw: list[tuple[int, int, int, int]], pedals: list[tuple[int, int, int]]) -> list[int]:
+    """Each note's end as it sounds: a note released while its channel's pedal is down sounds until the pedal
+    is up, or until the same key is struck again. For the chord chart only; the score keeps the notes as
+    played. Linear in the notes and presses, after sorting."""
+    presses: dict[int, tuple[list[int], list[int]]] = {}
+    for channel, down, up in sorted(pedals):
+        downs, ups = presses.setdefault(channel, ([], []))
+        downs.append(down)
+        ups.append(up)
+    following: dict[tuple[int, int], int] = {}
+    ends = [0] * len(raw)
+    for index in sorted(range(len(raw)), key=lambda i: -raw[i][0]):
+        start, end, pitch, channel = raw[index]
+        held = end
+        downs, ups = presses.get(channel, ((), ()))
+        press = bisect.bisect_right(downs, end) - 1
+        if press >= 0 and ups[press] > end:
+            held = ups[press]
+        again = following.get((channel, pitch))
+        if again is not None and again > end:
+            held = min(held, again)
+        ends[index] = max(end, held)
+        following[(channel, pitch)] = start
+    return ends
 
 
 # --- bars and key ---------------------------------------------------------------------------------------------------
@@ -608,20 +648,26 @@ def _write_event(measure: ElementTree.Element, event: Event, beams=()) -> None:
                 _sub(notations, "tied", type="start")
 
 
-def generate(data: bytes, title: str | None = None) -> Score:
+def generate(data: bytes, title: str | None = None, lyric_starts: list[float] | None = None) -> Score:
     """The sheet music of a MIDI file. Raises SheetMusicError for a file that
-    is not MIDI, has no notes, or exceeds the limits."""
+    is not MIDI, has no notes, or exceeds the limits. lyric_starts, the start
+    in seconds of each line of the song's lyrics, makes the chord chart's
+    lines follow them."""
     midi = _read(data)
-    raw, tempos, signatures, midi_key = _contents(midi)
+    raw, tempos, signatures, midi_key, pedals = _contents(midi)
     clock = _Clock(midi.ticks_per_beat, tempos)
     step = midi.ticks_per_beat / DIVISIONS
     notes = []
+    held = []
     onsets = []
-    for start_tick, end_tick, pitch in raw:
+    for (start_tick, end_tick, pitch, _), held_tick in zip(raw, _held_ends(raw, pedals)):
         onsets.append(start_tick)
         start = round(start_tick / step)
-        notes.append(Note(pitch, start, max(start + 1, round(end_tick / step)), clock.seconds(start_tick)))
+        note = Note(pitch, start, max(start + 1, round(end_tick / step)), clock.seconds(start_tick))
+        notes.append(note)
+        held.append(Note(pitch, start, max(note.end, round(held_tick / step)), note.onset))
     notes.sort(key=lambda n: (n.start, n.pitch))
+    held.sort(key=lambda n: (n.start, n.pitch))
     end = max(n.end for n in notes)
     measures = _measures(signatures, step, end, clock)
     fifths, mode = _key(notes, midi_key)
@@ -637,8 +683,8 @@ def generate(data: bytes, title: str | None = None) -> Score:
     events.sort(key=lambda e: (e.measure, e.staff, e.start))
     last = measures[-1]
     try:
-        chart = chords.chart(notes, onsets, step, measures, tempos, midi.ticks_per_beat, DIVISIONS, fifths, mode,
-                             (midi_key or "").removesuffix("m") in MIDI_KEYS, seconds_at)
+        chart = chords.chart(held, onsets, step, measures, tempos, midi.ticks_per_beat, DIVISIONS, fifths, mode,
+                             (midi_key or "").removesuffix("m") in MIDI_KEYS, seconds_at, lyric_starts)
     except chords.TooLong:
         chart = None
     except Exception:
@@ -653,10 +699,10 @@ def clean_title(title: str | None) -> str:
     return "".join(c for c in (title or "") if c.isprintable()).strip()[:TITLE_LIMIT]
 
 
-def render(data: bytes, title: str | None, musicxml: bool) -> bytes:
+def render(data: bytes, title: str | None, musicxml: bool, lyric_starts: list[float] | None = None) -> bytes:
     """The API's answer: the score as compact JSON, or a MusicXML file. Run in
     a child process (limit_process), never in the API's own threads."""
-    score = generate(data, title)
+    score = generate(data, title, lyric_starts)
     if musicxml:
         return to_musicxml(score)
     return json.dumps(score.as_json(), separators=(",", ":"), ensure_ascii=False).encode()
