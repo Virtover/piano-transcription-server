@@ -1709,8 +1709,11 @@ class LocalModelPreload(dramatiq.Middleware):
         def preload():
             started = time.monotonic()
             try:
+                from app.transcription.device import preload_torch_modules
                 from app.transcription.piano_transcription import preload
 
+                # Before the first job's threads use torch: see preload_torch_modules.
+                preload_torch_modules()
                 if transcribes:
                     preload()
                 if ensembles:

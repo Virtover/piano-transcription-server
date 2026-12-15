@@ -37,6 +37,29 @@ OWN_MEMORY_GIB = 0.27
 # chunk are on the GPU, so this does not depend on the audio's length.
 TEMPO_MAP_MEMORY_GIB = 0.25
 
+# Modules torch imports on first use, from whichever thread uses it first:
+# Transkun's torch.utils.checkpoint loads torch._dynamo, whose trace_rules load
+# torch._inductor. Two job threads importing them at once break each other's
+# import ("cannot import name 'IndentedBuffer' from partially initialized
+# module"): on RunPod, where a fresh worker takes several requests at once,
+# that failed every job. Imported once at startup, before any job thread,
+# they never race.
+LAZY_TORCH_MODULES = ("torch._dynamo", "torch._dynamo.eval_frame", "torch._dynamo.trace_rules",
+                      "torch._inductor.test_operators", "torch._inductor.utils")
+
+
+def preload_torch_modules() -> None:
+    """Import LAZY_TORCH_MODULES in this thread; never raises: a module that
+    cannot be imported is left to the job that needs it, with a log line."""
+    import importlib
+
+    for name in LAZY_TORCH_MODULES:
+        try:
+            importlib.import_module(name)
+        except Exception:
+            logger.warning("Could not import %s ahead of the jobs", name, exc_info=True)
+
+
 def physical_cpu_count() -> int:
     detected = psutil.cpu_count(logical=False) if psutil else None
     return max(1, detected or os.cpu_count() or 1)

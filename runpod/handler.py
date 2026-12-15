@@ -37,6 +37,7 @@ from app import variants  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.outsource.handler_input import InvalidInput, download, requested_ensemble, validate_input  # noqa: E402
 from app.transcription.batching import GpuOutOfMemory  # noqa: E402
+from app.transcription.device import preload_torch_modules  # noqa: E402
 from app.transcription.piano_transcription import (  # noqa: E402
     audio_for_model,
     get_batcher,
@@ -53,6 +54,8 @@ logger = logging.getLogger("handler")
 MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 PROGRESS_INTERVAL = 2.0
 
+# Before the batcher's threads and any request: see preload_torch_modules.
+preload_torch_modules()
 DEVICE = select_device()
 BATCHER = get_batcher(DEVICE)
 MODEL = BATCHER.model
