@@ -25,10 +25,15 @@ whose notes do not follow its own beats (a result at a fixed 120 BPM, whose
 beats were too unclear for a tempo map) is not metered: its chords are given by
 time, with no tempo and no sections, since its bars mean nothing.
 
-Sections: bars are grouped in phrases of PHRASE_BARS, phrases with mostly
-the same chords are the same group, and runs of groups that repeat become
-one section. Their names (intro, verse, chorus, bridge, ...) are guesses
-from where and how often they come; the app lets the user correct them.
+Sections: with lyrics, where words are sung and which words come back
+(_lyric_sections): sections start with sung lines, the words that return
+are the chorus, new words a verse, and after the second chorus a vamp or
+new words on new chords the bridge; bars without words are the intro,
+outro, or an interlude. Without lyrics, or when no words come back, bars
+are grouped in phrases of PHRASE_BARS, phrases with mostly the same chords
+are the same group, and runs of groups that repeat become one section.
+Names (intro, verse, chorus, bridge, ...) are guesses from where and how
+often they come; the app lets the user correct them.
 Names are codes, never text: the app shows them in its own language.
 
 Every step is linear in the notes and beats, or bounded by a constant
@@ -37,6 +42,7 @@ Every step is linear in the notes and beats, or bounded by a constant
 
 import bisect
 import math
+import re
 import statistics
 
 # Krumhansl and Kessler's key profiles, from the tonic up.
@@ -100,6 +106,8 @@ MIN_TEMPO_MAP = 8
 STEADY_SPREAD = 0.08
 # Sections.
 PHRASE_BARS = 4
+# A part this short that is no chorus, verse, or bridge is an interlude.
+SHORT_INTERLUDE = 4
 # Without bars, chords between repeated patterns are written this many to a line.
 LINE_CHORDS = 4
 SAME_PHRASE = 0.75
@@ -112,6 +120,20 @@ KEY_CHANGE_BARS = 8
 # A lyric line that starts within this many bars (or, without bars, beats) of the line before is on its line.
 MIN_LINE_BARS = 2
 MIN_LINE_BEATS = 8
+# Sections from lyrics: an instrumental gap of this many bars ends a sung block, and a block of fewer words is
+# not sung (automatic captions write "[Music]" as a word). Lines whose words, with those of the WINDOW_BARS from
+# their start, match this well (cosine of their word counts) are the same words; one whose own words match less
+# than SAME_OWN only leads into them. Lines whose own words match SAME_LINE are the same line sung again.
+GAP_BARS = 3
+MIN_SUNG_WORDS = 6
+SAME_WORDS = 0.6
+WINDOW_BARS = 4
+SAME_OWN = 0.3
+SAME_LINE = 0.8
+# At most this many lines are compared, each with each: past it, the chords alone decide.
+MAX_UNITS = 400
+WORD = re.compile(r"\w+")
+MAX_LYRIC_CHARS = 400
 # The most lyric lines a chart's lines follow (app.lyrics keeps no more).
 MAX_LYRIC_LINES = 3000
 # Major and relative minor this close are both named (F major / D minor).
@@ -577,10 +599,12 @@ def _name(spans: list[list]) -> list[dict]:
             name = "outro"
         elif bridge is not None and key == bridge:
             name = "bridge"
-        elif count[key] > 1 or end - start <= PHRASE_BARS:
+        elif end - start <= SHORT_INTERLUDE:
             name = "interlude"
         else:
-            name = "section"
+            # Most of a song is its verses and choruses: a longer part is a verse, or once only after the first
+            # chorus, a bridge.
+            name = "verse" if i < first_chorus or count[key] > 1 else "bridge"
         group = group_index.setdefault(key, len(group_index))
         numbers[name] = numbers.get(name, 0) + 1
         section = {"name": name, "number": numbers[name], "group": group, "start": start, "end": end}
@@ -680,6 +704,188 @@ def _by_changes(tokens: list) -> tuple[list[list[int]], list[dict]]:
     return [[start, end] for start, end, _ in lines], [section for _, _, section in spans]
 
 
+# --- sections from lyrics -------------------------------------------------------------------------------------------
+
+
+def _line(item) -> tuple[float, float, str] | None:
+    """A lyric line as (start, end, text), or None when its start means nothing."""
+    if not isinstance(item, (tuple, list)) or len(item) != 3:
+        return None
+    start, end, text = item
+    if not all(isinstance(t, (int, float)) and not isinstance(t, bool) and math.isfinite(t) for t in (start, end)):
+        return None
+    return float(start), float(end), text if isinstance(text, str) else ""
+
+
+def _words(text: str) -> list[str]:
+    return WORD.findall(text[:MAX_LYRIC_CHARS].lower())[:MAX_LYRIC_CHARS // 2]
+
+
+def _bar_words(measures, lyrics, seconds_at) -> tuple[list[dict[str, float]], set[int]] | None:
+    """The words sung in each bar: each lyric line from the bar nearest its start to the bar nearest its end, its
+    words spread evenly over them; and the bars lines start at. None when the lyrics have no words in the
+    music."""
+    times = [measure.seconds for measure in measures]
+    end = seconds_at(measures[-1].start + measures[-1].length)
+    bars: list[dict[str, float]] = [{} for _ in measures]
+    starts: set[int] = set()
+    for item in lyrics[:MAX_LYRIC_LINES]:
+        line = _line(item)
+        if line is None or not 0 <= line[0] < end:
+            continue
+        words = _words(line[2])
+        if not words:
+            continue
+        first = _nearest(times, line[0])
+        last = max(first + 1, _nearest(times + [end], min(max(line[1], line[0]), end)))
+        span = min(last, len(measures)) - first
+        for k, word in enumerate(words):
+            bar = bars[first + min(span - 1, k * span // len(words))]
+            bar[word] = bar.get(word, 0.0) + 1.0
+        starts.add(first)
+    return (bars, starts) if starts else None
+
+
+def _cosine(a: dict[str, float], b: dict[str, float]) -> float:
+    dot = sum(value * b.get(word, 0.0) for word, value in a.items())
+    norm = math.sqrt(sum(v * v for v in a.values()) * sum(v * v for v in b.values()))
+    return dot / norm if norm else 0.0
+
+
+def _period(ids: list) -> int:
+    """The shortest k whose repeats make ids (A B A B: 2), len(ids) if none."""
+    for k in range(1, len(ids)):
+        if len(ids) % k == 0 and all(ids[i] == ids[i - k] for i in range(k, len(ids))):
+            return k
+    return len(ids)
+
+
+def _lyric_sections(labels: list[tuple], words: list[dict[str, float]], line_starts: set[int]) -> list[dict] | None:
+    """Sections from where words are sung and which words come back, as a chord sheet's sections start with a
+    sung line. Bars with words, between instrumental gaps of GAP_BARS or more, are sung blocks, cut at the bars
+    lyric lines start (within MIN_LINE_BARS, one). A line whose words come back after other words or an instrumental gap is the chorus; after the second chorus, words repeated
+    back to back only (a vamp), or new words on chords no verse had, are the bridge; other new words are a verse. Lines of one kind side by side are a section, cut in the repeats they are made of (chorus
+    sung twice). Bars without words are the intro, outro, or an interlude. None when no words come back: the
+    chords alone decide then. Bounded by MAX_UNITS lines; quadratic in them."""
+    bars = len(labels)
+    count = [sum(bar.values()) for bar in words]
+    # Blocks: runs of sung bars, gaps shorter than GAP_BARS inside them; a run of fewer than MIN_SUNG_WORDS words
+    # (a caption's "[Music]" heard as a word) is not sung.
+    merged: list[list] = []      # [start, end, sung]
+    is_sung = [c > 0 for c in count]
+    for _ in range(2):
+        blocks: list[list] = []
+        for bar in range(bars):
+            if blocks and blocks[-1][2] == is_sung[bar]:
+                blocks[-1][1] = bar + 1
+            else:
+                blocks.append([bar, bar + 1, is_sung[bar]])
+        merged = []
+        for block in blocks:
+            if merged and not block[2] and block[1] - block[0] < GAP_BARS and block[1] < bars:
+                merged[-1][1] = block[1]
+            elif merged and merged[-1][2] == block[2]:
+                merged[-1][1] = block[1]
+            else:
+                merged.append(list(block))
+        is_sung = [False] * bars
+        for start, end, block_sung in merged:
+            if block_sung and sum(count[start:end]) >= MIN_SUNG_WORDS:
+                is_sung[start:end] = [True] * (end - start)
+    # Units: sung blocks cut at their lines, instrumental ones in phrases.
+    units: list[list] = []       # [start, end, sung, block]
+    for number, (start, end, sung) in enumerate(merged):
+        if sung:
+            cuts = [start]
+            for bar in sorted(b for b in line_starts if start < b < end):
+                if bar - cuts[-1] >= MIN_LINE_BARS and end - bar >= MIN_LINE_BARS:
+                    cuts.append(bar)
+        else:
+            cuts = list(range(start, end, PHRASE_BARS))
+            if len(cuts) > 1 and end - cuts[-1] < 2:
+                cuts.pop()
+        units.extend([a, b, sung, number] for a, b in zip(cuts, cuts[1:] + [end]))
+    if len(units) > MAX_UNITS:
+        return None
+
+    def window(unit, end: int) -> dict[str, float]:
+        bag: dict[str, float] = {}
+        for bar in range(unit[0], end):
+            for word, value in words[bar].items():
+                bag[word] = bag.get(word, 0.0) + value
+        return bag
+
+    # A line's words with those sung just after it (WINDOW_BARS from its start: captions split lines anywhere),
+    # and its own.
+    bags = [window(unit, max(unit[1], min(unit[0] + WINDOW_BARS, merged[unit[3]][1]))) if unit[2] else {}
+            for unit in units]
+    own = [window(unit, unit[1]) if unit[2] else {} for unit in units]
+    sung_units = [i for i, unit in enumerate(units) if unit[2]]
+    matches = {i: {j for j in sung_units if j != i and abs(units[j][0] - units[i][0]) >= MIN_LINE_BARS
+                   and _cosine(bags[i], bags[j]) >= SAME_WORDS}
+               for i in sung_units}
+    # Text groups for the repeats (chorus twice): lines whose words are nearly the same.
+    text_of: dict[int, int] = {}
+    for i in sung_units:
+        text_of[i] = next((j for j in text_of if text_of[j] == j and _cosine(own[i], own[j]) >= SAME_LINE), i)
+    # Words that come back after new words or an instrumental gap; a vamp's lines all come back, side by side.
+    apart = [not unit[2] or not matches.get(i) for i, unit in enumerate(units)]
+    before = [0] * (len(units) + 1)
+    for i, flag in enumerate(apart):
+        before[i + 1] = before[i] + flag
+    elsewhere = {i: any(before[max(i, j)] - before[min(i, j) + 1] > 0 for j in matches[i]) for i in sung_units}
+    choruses = [i for i in sung_units if elsewhere[i]]
+    if not choruses:
+        return None
+    first_chorus = choruses[0]
+    # The bridge comes after the second chorus: the words after the first are the second verse.
+    bridge_from = next((i for i in choruses if i > first_chorus and any(k not in choruses for k in range(first_chorus, i))),
+                       len(units))
+    verse_phrases = [labels[units[i][0]:units[i][0] + PHRASE_BARS] for i in sung_units
+                     if i < first_chorus and not matches[i]]
+    kinds: list[str | None] = []
+    for i, unit in enumerate(units):
+        if not unit[2]:
+            kinds.append(None)
+        elif elsewhere[i]:
+            kinds.append("chorus")
+        elif i > bridge_from and (matches[i] or not any(
+                _similarity(labels[unit[0]:unit[0] + PHRASE_BARS], phrase) >= SAME_PHRASE for phrase in verse_phrases)):
+            kinds.append("bridge")
+        else:
+            kinds.append("verse")
+    # A line that matches only by the words after it leads into the chorus: it belongs to what it ends.
+    for i in range(1, len(units) - 1):
+        if (kinds[i] == "chorus" and kinds[i - 1] in ("verse", "bridge") and kinds[i + 1] == "chorus"
+                and units[i - 1][3] == units[i][3] == units[i + 1][3]
+                and all(_cosine(own[i], own[j]) < SAME_OWN for j in matches[i])):
+            kinds[i] = kinds[i - 1]
+    chord_of, _ = _group_phrases([labels[a:a + PHRASE_BARS] for a, _, _, _ in units])
+    spans: list[tuple] = []      # (start, end, name, group key)
+    i = 0
+    while i < len(units):
+        j = i + 1
+        while j < len(units) and kinds[j] == kinds[i] and units[j][3] == units[i][3]:
+            j += 1
+        kind = kinds[i]
+        if kind is None:
+            start, end = units[i][0], units[j - 1][1]
+            name = "intro" if start == 0 else "outro" if end == bars else "interlude"
+            ids = [chord_of[k] for k in range(i, j)]
+        else:
+            name = kind
+            ids = [text_of[k] if kind != "verse" else chord_of[k] for k in range(i, j)]
+        step = _period(ids)
+        for k in range(i, j, step):
+            key = (name, tuple(ids[:step])) if kind is None else (name,) if kind != "verse" else (name, ids[0])
+            spans.append((units[k][0], units[min(k + step, j) - 1][1], name, key))
+        i = j
+    groups: dict = {}
+    sections = [{"name": name, "group": groups.setdefault(key, len(groups)), "start": start, "end": end}
+                for start, end, name, key in spans]
+    return _fold(sections)
+
+
 # --- lines of lyrics ------------------------------------------------------------------------------------------------
 
 
@@ -691,14 +897,14 @@ def _nearest(times: list[float], second: float) -> int:
     return index
 
 
-def _usable_starts(lyric_starts, end_seconds: float) -> list[tuple[float, int]]:
+def _usable_starts(lyrics, end_seconds: float) -> list[tuple[float, int]]:
     """The lyric lines' starts as (seconds, line index), in time order, only those within the music, and no more
     than MAX_LYRIC_LINES."""
     starts = []
-    for index, second in enumerate(lyric_starts[:MAX_LYRIC_LINES]):
-        if (isinstance(second, (int, float)) and not isinstance(second, bool) and math.isfinite(second)
-                and 0 <= second < end_seconds):
-            starts.append((float(second), index))
+    for index, item in enumerate(lyrics[:MAX_LYRIC_LINES]):
+        line = _line(item)
+        if line is not None and 0 <= line[0] < end_seconds:
+            starts.append((line[0], index))
     starts.sort()
     return starts
 
@@ -719,7 +925,7 @@ def _cut(edges: list[int], count: int, lyrics_at: dict[int, list[int]], longest:
     return lines, line_lyrics
 
 
-def _bar_lines(measures, sections: list[dict], lyric_starts, seconds_at) -> tuple[list[list[int]], list[list[int]]]:
+def _bar_lines(measures, sections: list[dict], lyrics, seconds_at) -> tuple[list[list[int]], list[list[int]]]:
     """Lines of bars that follow the lyrics: a line starts at the bar nearest each lyric line's start (a pickup
     before the bar belongs to it, as a chord sheet writes it), and at each section; lines without words are cut
     in phrases. Each line with the indices of the lyric lines it holds."""
@@ -727,7 +933,7 @@ def _bar_lines(measures, sections: list[dict], lyric_starts, seconds_at) -> tupl
     last = measures[-1]
     lyrics_at: dict[int, list[int]] = {}
     kept = -MIN_LINE_BARS
-    for second, index in _usable_starts(lyric_starts, seconds_at(last.start + last.length)):
+    for second, index in _usable_starts(lyrics, seconds_at(last.start + last.length)):
         bar = _nearest(times, second)
         # A lyric line sung within MIN_LINE_BARS of the one before joins it (captions split lines anywhere).
         if bar - kept >= MIN_LINE_BARS:
@@ -737,7 +943,7 @@ def _bar_lines(measures, sections: list[dict], lyric_starts, seconds_at) -> tupl
     return _cut(edges, len(measures), lyrics_at, 2 * PHRASE_BARS, PHRASE_BARS)
 
 
-def _change_lines(changes: list[dict], sections: list[dict], beats, lyric_starts, seconds_at):
+def _change_lines(changes: list[dict], sections: list[dict], beats, lyrics, seconds_at):
     """The same without bars, in chord changes: a lyric line starting within a chord splits it in two changes of
     the same chord, the line starting with the second (a chord sheet writes the chord again on a new line).
     Changes, sections (renumbered to the new changes), lines, and each line's lyric lines."""
@@ -749,7 +955,7 @@ def _change_lines(changes: list[dict], sections: list[dict], beats, lyric_starts
     change_starts = [change["start"] for change in changes]
     splits: dict[int, list[int]] = {}      # grid position -> lyric line indices
     kept = None
-    for second, index in _usable_starts(lyric_starts, end_seconds):
+    for second, index in _usable_starts(lyrics, end_seconds):
         beat = _nearest(beat_times, second)
         if kept is not None and beat - kept[0] < MIN_LINE_BEATS:
             splits[kept[1]].append(index)
@@ -792,11 +998,11 @@ class TooLong(Exception):
 
 
 def chart(notes, onsets: list[int], step: float, measures, tempos, ticks_per_beat: int, divisions: int,
-          fifths: int, mode: str, midi_key: bool, seconds_at, lyric_starts=None) -> dict:
+          fifths: int, mode: str, midi_key: bool, seconds_at, lyrics=None) -> dict:
     """The chord chart of notes (with .pitch, .start, .end in grid steps of step ticks), whose onsets in ticks
     are onsets, on measures (.start, .length, .time, .seconds), in the key (fifths, mode), which the file itself
-    gave when midi_key; seconds_at gives a grid step's time. With lyric_starts, the start in seconds of each
-    lyric line, the chart's lines follow them."""
+    gave when midi_key; seconds_at gives a grid step's time. With lyrics, the song's lyric lines as
+    (start, end, text) in seconds, the chart's lines follow them, and its sections where they are sung."""
     metered = _metered(onsets, step, tempos)
     beats = _beats(measures, divisions, metered)
     if len(beats) > MAX_BEATS:
@@ -818,7 +1024,8 @@ def chart(notes, onsets: list[int], step: float, measures, tempos, ticks_per_bea
             key["relative"] = _key_json(*relative)
 
     labels = _bar_labels(path, beats, measures, states)
-    sections = _sections(labels, metered)
+    sung = _bar_words(measures, lyrics, seconds_at) if lyrics and metered and measures else None
+    sections = (_lyric_sections(labels, *sung) if sung is not None else None) or _sections(labels, metered)
     measure_starts = [m.start for m in measures]
     # A section whose own key is clearly another: its chords are spelled in it.
     spellings: list[tuple[int, int, Spelling]] = []
@@ -882,13 +1089,13 @@ def chart(notes, onsets: list[int], step: float, measures, tempos, ticks_per_bea
         tokens = [None if c["chord"] is None else (table[c["chord"]]["root_pc"], table[c["chord"]]["simple"])
                   for c in changes]
         lines, sections = _by_changes(tokens)
-        if lyric_starts:
-            changes, sections, lyric_lines, lyric_indices = _change_lines(changes, sections, beats, lyric_starts,
+        if lyrics:
+            changes, sections, lyric_lines, lyric_indices = _change_lines(changes, sections, beats, lyrics,
                                                                           seconds_at)
             if any(lyric_indices):
                 lines, line_lyrics = lyric_lines, lyric_indices
-    elif lyric_starts and measures:
-        bar_lines, lyric_indices = _bar_lines(measures, sections, lyric_starts, seconds_at)
+    elif lyrics and measures:
+        bar_lines, lyric_indices = _bar_lines(measures, sections, lyrics, seconds_at)
         if any(lyric_indices):
             lines, line_lyrics = bar_lines, lyric_indices
 

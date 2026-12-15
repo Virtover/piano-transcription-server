@@ -19,8 +19,12 @@ aligned sheet's:
   root   the root alone
   majmin root and major or minor (a seventh is major, m7 minor; sus, dim as major and minor)
   full   root and the quality as the chart names it (the sheet's 9ths and 6ths reduced to the chart's qualities)
-Sections: a chart section boundary within 2 beats... a bar of the aligned sheet's is a hit (F1), and the share of
-beats whose section name matches the sheet's. Lines (with lyrics): boundaries of the chart's lines against the
+With the recording's lyrics, the alignment also rewards a beat sung where the sheet's line has words (or not sung
+where it has none), which places the sheet's sections far better.
+Sections: a chart section boundary within a bar of the aligned sheet's is a hit (F1; a section played times times
+counts as that many), the ratio of the chart's boundaries to the sheet's (over 1: it splits more), the share of
+beats whose section name matches the sheet's, and the form: 1 - the edit distance between the chart's and the
+sheet's lists of section names (the same one back to back once), which needs no alignment. Lines (with lyrics): boundaries of the chart's lines against the
 sheet's lyric lines, as F1 within a bar.
 
 The alignment is generous (it picks the best of many readings), so the numbers are upper bounds; they compare
@@ -264,6 +268,8 @@ def command_parse(args) -> None:
 STAY = 0.35
 SKIP = 0.35
 JUMP = 3.0
+# With lyrics: a beat sung where the sheet has words, or not sung where it has none, as a share of a chord match.
+SUNG_MATCH = 0.5
 # What the chart's section name is called on a sheet.
 SHEET_NAMES = {"tag": "interlude"}
 
@@ -293,6 +299,41 @@ def sheet_slots(song: dict) -> tuple[list, list[int], list[int], list[str], list
     return chords, instance, [s for s in line_starts if s >= 0], names, bar_starts, per_bar
 
 
+def sheet_sung(song: dict) -> list[bool]:
+    """Each of the sheet's slots (as sheet_slots gives them): whether its line has words."""
+    numerator, denominator = song.get("meter") or (4, 4)
+    per_bar = numerator // 3 if denominator == 8 and numerator % 3 == 0 and numerator > 3 else numerator
+    return [line["words"] for section in song["sections"] for _ in range(section["times"])
+            for line in section["lines"] for _ in line["bars"] for _ in range(per_bar)]
+
+
+def chart_sung(score, beat_starts: list[int], lyric_lines) -> list[bool] | None:
+    """Each chart beat: whether a lyric line is sung at its middle."""
+    import bisect
+    if not lyric_lines:
+        return None
+    measures = score.measures
+    starts = [m.start for m in measures]
+    ends = sorted((start, end) for start, end, *_ in lyric_lines if isinstance(start, (int, float)))
+    line_starts = [start for start, _ in ends]
+    reach = []
+    furthest = float("-inf")
+    for _, end in ends:
+        furthest = max(furthest, end)
+        reach.append(furthest)
+    sung = []
+    for index, start in enumerate(beat_starts):
+        following = beat_starts[index + 1] if index + 1 < len(beat_starts) else start + 4
+        middle = (start + following) / 2
+        m = max(0, bisect.bisect_right(starts, middle) - 1)
+        measure = measures[m]
+        after = measures[m + 1].seconds if m + 1 < len(measures) else measure.seconds + (measure.seconds - measures[m - 1].seconds if m else 2.0)
+        second = measure.seconds + (after - measure.seconds) * (middle - measure.start) / measure.length
+        k = bisect.bisect_right(line_starts, second) - 1
+        sung.append(k >= 0 and reach[k] > second)
+    return sung
+
+
 def _label(chord: dict | None, kind: str, shift: int = 0):
     if chord is None:
         return None
@@ -320,11 +361,12 @@ def chart_beats(score) -> tuple[list, list[int], list[float]]:
     return labels, [start for start, _, _ in beats], []
 
 
-def align(chart_labels: list, song: dict, rates=(0.5, 1.0, 2.0)) -> dict:
+def align(chart_labels: list, song: dict, rates=(0.5, 1.0, 2.0), sung: list[bool] | None = None) -> dict:
     """The best alignment of the sheet to the chart's beats: transposition, rate, and for every beat the sheet
-    slot it is at."""
+    slot it is at. With sung, whether each chart beat has words, a beat matching its slot's words counts too."""
     import numpy as np
     slots, instance, _, _, _, _ = sheet_slots(song)
+    slot_sung = np.array(sheet_sung(song))
     best = None
     first = next((i for i, c in enumerate(chart_labels) if c is not None), 0)
     last = max((i for i, c in enumerate(chart_labels) if c is not None), default=-1) + 1
@@ -349,6 +391,8 @@ def align(chart_labels: list, song: dict, rates=(0.5, 1.0, 2.0)) -> dict:
             for t, chord in enumerate(beats):
                 label = _label(chord, "majmin")
                 match = (sheet_ids == vocabulary[label]).astype(float) if label is not None else np.zeros(n)
+                if sung is not None:
+                    match += SUNG_MATCH * (slot_sung[frames] == sung[first + t])
                 if t == 0:
                     new = np.full(n, -1e9)
                     new[starts] = 0.0
@@ -392,12 +436,35 @@ def _f1(found: list[int], truth: list[int], tolerance: int) -> float:
     return 2 * precision * recall / (precision + recall) if precision + recall else 0.0
 
 
-def score_chart(score, song: dict) -> dict:
-    """The chart of score (app.sheet_music.Score) against the song's sheet."""
+def _form(names: list[str]) -> list[str]:
+    """A form as a chord sheet lists it: section names in order, the same one back to back once."""
+    return [name for i, name in enumerate(names) if i == 0 or names[i - 1] != name]
+
+
+def _edit_distance(a: list, b: list) -> int:
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        previous, row[0] = row[0], i
+        for j, y in enumerate(b, 1):
+            previous, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, previous + (x != y))
+    return row[-1]
+
+
+def form_score(chart_names: list[str], song: dict) -> float:
+    """How alike the chart's form and the sheet's are, without aligning them: 1 - their edit distance over the
+    longer's length."""
+    ours = _form(chart_names)
+    theirs = _form([SHEET_NAMES.get(s["name"], s["name"]) for s in song["sections"]])
+    return 1 - _edit_distance(ours, theirs) / max(1, len(ours), len(theirs))
+
+
+def score_chart(score, song: dict, lyric_lines=None) -> dict:
+    """The chart of score (app.sheet_music.Score) against the song's sheet; with the recording's lyric lines,
+    aligned by where words are sung too."""
     import bisect
     chart = score.chart
     labels, beat_starts, _ = chart_beats(score)
-    alignment = align(labels, song)
+    alignment = align(labels, song, sung=chart_sung(score, beat_starts, lyric_lines))
     slots, instance, line_starts, names, bar_starts, per_bar = sheet_slots(song)
     first, path, frames, shift = alignment["first"], alignment["path"], alignment["frames"], alignment["shift"]
     result = {"metered": chart["metered"], "beats": len(path), "shift": shift, "rate": alignment["rate"]}
@@ -413,13 +480,18 @@ def score_chart(score, song: dict) -> dict:
     tolerance = per_bar if chart["metered"] else 4
     if chart["metered"]:
         measure_starts = [m.start for m in score.measures]
-        found = [bisect.bisect_left(beat_starts, measure_starts[s["start"]]) - first for s in chart["sections"]]
+        # A section played times times back to back is that many parts, as the sheet's repeats are.
+        found = [bisect.bisect_left(beat_starts, measure_starts[s["start"] + k * (s["end"] - s["start"]) // s.get("times", 1)])
+                 - first for s in chart["sections"] for k in range(s.get("times", 1))]
     else:
         changes = chart["changes"]
         found = [bisect.bisect_left(beat_starts, changes[s["start"]]["start"]) - first for s in chart["sections"]]
     found = [f for f in found if 0 < f < len(path)]
     result["sections_f1"] = _f1(found, truth, tolerance)
+    # How many boundaries the chart has for each of the sheet's: above 1, it splits more than the sheet.
+    result["sections_ratio"] = len(found) / max(1, len(truth))
     result["sections"] = len(chart["sections"])
+    result["form"] = form_score([section["name"] for section in chart["sections"]], song)
     if chart["metered"] and chart["sections"]:
         name_at = [None] * len(path)
         for section in chart["sections"]:
@@ -446,10 +518,10 @@ def score_chart(score, song: dict) -> dict:
 def score_file(path: Path, song: dict, lyric_lines=None) -> dict:
     from app import sheet_music
     data = path.read_bytes()
-    score = sheet_music.generate(data, lyric_starts=[start for start, _ in lyric_lines] if lyric_lines else None)
+    score = sheet_music.generate(data, lyrics=lyric_lines or None)
     if score.chart is None:
         return {"metered": None}
-    return score_chart(score, song)
+    return score_chart(score, song, lyric_lines)
 
 
 def _lyric_lines(folder: Path):
@@ -457,7 +529,7 @@ def _lyric_lines(folder: Path):
     if not path.is_file():
         return None
     document = json.loads(path.read_text(encoding="utf-8"))
-    return [(line["start"], line["end"]) for line in document.get("lines", [])]
+    return [(line["start"], line["end"], line.get("text", "")) for line in document.get("lines", [])]
 
 
 HELD_OUT = 4   # every fourth song, from the fourth, is held out of tuning

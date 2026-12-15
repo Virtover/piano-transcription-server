@@ -324,7 +324,14 @@ def test_a_short_silence_keeps_its_chord():
     assert [chord_at(chart, beat * 4) for beat in (0, 4, 5, 6)] == ["C", "C", "C", "Dm"]
 
 
+def sung(starts: list[float], seconds: float = 2.0) -> list[tuple[float, float, str]]:
+    """Lyric lines starting at starts, each a few words of its own."""
+    return [(start, start + seconds, f"line {i} words") for i, start in enumerate(starts)]
+
+
 def bar_seconds(score, bar: int, beats: float = 0.0) -> float:
+    if bar >= len(score.measures):
+        return score.seconds
     measure = score.measures[bar]
     following = score.measures[bar + 1].seconds if bar + 1 < len(score.measures) else score.seconds
     return measure.seconds + (following - measure.seconds) * beats / 4
@@ -336,7 +343,7 @@ def test_lines_follow_the_lyrics_in_bars():
     # Lines sung from bar 4 (a pickup an eighth before it), bar 6, bar 8 on its second beat, and two in bar 10.
     starts = [bar_seconds(score, 3, 3.5), bar_seconds(score, 6), bar_seconds(score, 8, 1),
               bar_seconds(score, 10, 0.2), bar_seconds(score, 10, 1.4)]
-    chart = sheet_music.generate(data, lyric_starts=starts).chart
+    chart = sheet_music.generate(data, lyrics=sung(starts)).chart
     lines, lyrics = chart["lines"], chart["line_lyrics"]
     assert [line for line, words in zip(lines, lyrics) if words] == [[4, 6], [6, 8], [8, 10], [10, 12]]
     assert [words for words in lyrics if words] == [[0], [1], [2], [3, 4]]
@@ -359,7 +366,7 @@ def test_lines_follow_the_lyrics_without_bars():
     # A line starting with a change, and one starting halfway through a long chord.
     long = max(range(len(changes) - 1), key=lambda i: changes[i + 1]["start"] - changes[i]["start"])
     middle = (changes[long]["seconds"] + changes[long + 1]["seconds"]) / 2
-    chart = sheet_music.generate(data, lyric_starts=[changes[3]["seconds"] + 0.05, middle]).chart
+    chart = sheet_music.generate(data, lyrics=sung([changes[3]["seconds"] + 0.05, middle])).chart
     new = chart["changes"]
     assert len(new) == len(changes) + 1
     starts = [change["start"] for change in new]
@@ -376,13 +383,14 @@ def test_lines_follow_the_lyrics_without_bars():
 
 def test_lyric_times_that_mean_nothing_are_left_out():
     data = songs.midi(GLEBOKO_BEATS[:64])
-    hostile = [math.nan, math.inf, -1.0, 1e300, "1", None, True] + [5.0] * (chords.MAX_LYRIC_LINES + 10)
-    chart = sheet_music.generate(data, lyric_starts=hostile).chart
+    hostile = [(math.nan, 1.0, "a"), (math.inf, 1.0, "a"), (-1.0, 1.0, "a"), (1e300, 1e301, "a"), ("1", 2, "a"), None,
+               (True, 2.0, "a")] + [(5.0, 7.0, "la " * 1000)] * (chords.MAX_LYRIC_LINES + 10)
+    chart = sheet_music.generate(data, lyrics=hostile).chart
     assert len(chart["line_lyrics"]) == len(chart["lines"])
     indices = [i for words in chart["line_lyrics"] for i in words]
     assert indices == list(range(7, chords.MAX_LYRIC_LINES))
     # None of them usable: no lines, as without lyrics.
-    assert "lines" not in sheet_music.generate(data, lyric_starts=[math.nan, -3.0, 1e9]).chart
+    assert "lines" not in sheet_music.generate(data, lyrics=sung([math.nan, -3.0, 1e9])).chart
 
 
 def test_random_lyrics_make_lines_within_bounds():
@@ -391,7 +399,7 @@ def test_random_lyrics_make_lines_within_bounds():
         data = songs.midi(GLEBOKO_BEATS[:96], tempo_map=tempo_map, jitter=0.1, seed=rng.randint(0, 99))
         for _ in range(10):
             starts = [rng.uniform(-5, 120) for _ in range(rng.randint(1, 60))]
-            score = sheet_music.generate(data, lyric_starts=starts)
+            score = sheet_music.generate(data, lyrics=sung(starts))
             chart = score.chart
             units = len(score.measures) if chart["metered"] else len(chart["changes"])
             lines = chart["lines"]
@@ -410,12 +418,12 @@ def test_lyric_lines_close_together_share_a_line():
     data = songs.midi(GLEBOKO_BEATS[:64])
     score = sheet_music.generate(data)
     starts = [bar_seconds(score, 4), bar_seconds(score, 5), bar_seconds(score, 6, 2.2), bar_seconds(score, 9)]
-    chart = sheet_music.generate(data, lyric_starts=starts).chart
+    chart = sheet_music.generate(data, lyrics=sung(starts)).chart
     assert [(line[0], words) for line, words in zip(chart["lines"], chart["line_lyrics"]) if words] == \
         [(4, [0, 1]), (7, [2]), (9, [3])]
     unmetered = songs.midi(GLEBOKO_BEATS[:64], tempo_map=False)
     beat = 60 / 70
-    chart = sheet_music.generate(unmetered, lyric_starts=[10 * beat, 13 * beat, 30 * beat]).chart
+    chart = sheet_music.generate(unmetered, lyrics=sung([10 * beat, 13 * beat, 30 * beat])).chart
     assert [words for words in chart["line_lyrics"] if words] == [[0, 1], [2]]
 
 
@@ -424,3 +432,51 @@ def test_endless_pedalling_is_bounded(monkeypatch):
     meta = [pedal(i / 10, i % 2 == 0) for i in range(400)]
     chart = chart_of(midi_bytes([(0, 4, 60), (0, 4, 64), (0, 4, 67)], meta))
     assert chord_at(chart, 0) == "C"
+
+
+def test_sections_follow_the_lyrics():
+    # Głęboko tak sung: verses of new words, a chorus whose words come back, a bridge sung twice, and bars with no
+    # words (the intro, an interlude). The intro has the verse's chords: only the words tell them apart.
+    beats, form = songs.song_beats(songs.GLEBOKO_TAK, songs.GLEBOKO_TAK_FORM)
+    data = songs.midi(beats)
+    score = sheet_music.generate(data)
+    lines = []
+    verses = 0
+    for name, start, end in form:
+        verses += name == "verse"
+        for k, bar in enumerate(range(start, end, 2)):
+            text = {"verse": f"v{verses}a{k} v{verses}b{k} v{verses}c{k} v{verses}d{k}", "chorus": f"deep so deep c{k} glory{k}",
+                    "bridge": f"rise and shine b{k} again{k}"}.get(name)
+            if text:
+                lines.append((bar_seconds(score, bar), bar_seconds(score, bar + 2) - 0.1, text))
+    sections = sheet_music.generate(data, lyrics=lines).chart["sections"]
+    assert [(s["name"], s["start"], s["end"], s.get("times", 1)) for s in sections] == [
+        ("intro", 0, 4, 1), ("verse", 4, 12, 1), ("chorus", 12, 20, 1), ("interlude", 20, 24, 1), ("verse", 24, 32, 1),
+        ("chorus", 32, 40, 1), ("bridge", 40, 56, 2), ("chorus", 56, 72, 2)]
+    choruses = [s for s in sections if s["name"] == "chorus"]
+    assert len({s["group"] for s in choruses}) == 1 and all(s["repeat_of"] == 2 for s in choruses[1:])
+    assert [s["number"] for s in sections] == [0, 1, 1, 0, 2, 2, 0, 3]
+
+
+def test_lyrics_that_never_come_back_leave_the_sections_to_the_chords():
+    beats, form = songs.song_beats(songs.GLEBOKO_TAK, songs.GLEBOKO_TAK_FORM)
+    data = songs.midi(beats)
+    score = sheet_music.generate(data)
+    lines = [(bar_seconds(score, bar), bar_seconds(score, bar + 2), f"word{bar} other{bar} more{bar}")
+             for bar in range(0, 72, 2)]
+    assert sheet_music.generate(data, lyrics=lines).chart["sections"] == score.chart["sections"]
+
+
+def test_many_lyric_lines_make_sections_in_bounded_time():
+    import time
+    rng = random.Random(3)
+    beats = [chord for bar in ("D", "G", "A", "Bm") * 200 for chord in [bar] * 4]
+    data = songs.midi(beats, bpm=160)
+    score = sheet_music.generate(data)
+    words = [f"w{i}" for i in range(30)]
+    lines = [(bar_seconds(score, bar), bar_seconds(score, bar + 2), " ".join(rng.choices(words, k=8)))
+             for bar in range(0, 800, 2)]
+    started = time.monotonic()
+    chart = sheet_music.generate(data, lyrics=lines).chart
+    assert time.monotonic() - started < 20
+    assert all(0 <= s["start"] < s["end"] <= len(score.measures) for s in chart["sections"])

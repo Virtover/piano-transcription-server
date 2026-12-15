@@ -649,11 +649,11 @@ def _write_event(measure: ElementTree.Element, event: Event, beams=()) -> None:
                 _sub(notations, "tied", type="start")
 
 
-def generate(data: bytes, title: str | None = None, lyric_starts: list[float] | None = None) -> Score:
+def generate(data: bytes, title: str | None = None, lyrics: list[tuple[float, float, str]] | None = None) -> Score:
     """The sheet music of a MIDI file. Raises SheetMusicError for a file that
-    is not MIDI, has no notes, or exceeds the limits. lyric_starts, the start
-    in seconds of each line of the song's lyrics, makes the chord chart's
-    lines follow them."""
+    is not MIDI, has no notes, or exceeds the limits. lyrics, the song's
+    lyric lines as (start, end, text) in seconds, makes the chord chart's
+    lines and sections follow them."""
     midi = _read(data)
     raw, tempos, signatures, midi_key, pedals = _contents(midi)
     clock = _Clock(midi.ticks_per_beat, tempos)
@@ -685,7 +685,7 @@ def generate(data: bytes, title: str | None = None, lyric_starts: list[float] | 
     last = measures[-1]
     try:
         chart = chords.chart(held, onsets, step, measures, tempos, midi.ticks_per_beat, DIVISIONS, fifths, mode,
-                             (midi_key or "").removesuffix("m") in MIDI_KEYS, seconds_at, lyric_starts)
+                             (midi_key or "").removesuffix("m") in MIDI_KEYS, seconds_at, lyrics)
     except chords.TooLong:
         chart = None
     except Exception:
@@ -700,10 +700,10 @@ def clean_title(title: str | None) -> str:
     return "".join(c for c in (title or "") if c.isprintable()).strip()[:TITLE_LIMIT]
 
 
-def render(data: bytes, title: str | None, musicxml: bool, lyric_starts: list[float] | None = None) -> bytes:
+def render(data: bytes, title: str | None, musicxml: bool, lyrics: list[tuple[float, float, str]] | None = None) -> bytes:
     """The API's answer: the score as compact JSON, or a MusicXML file. Run in
     a child process (limit_process), never in the API's own threads."""
-    score = generate(data, title, lyric_starts)
+    score = generate(data, title, lyrics)
     if musicxml:
         return to_musicxml(score)
     return json.dumps(score.as_json(), separators=(",", ":"), ensure_ascii=False).encode()

@@ -50,3 +50,11 @@ def test_a_sheet_played_scores_high_in_another_key():
     result = chord_eval.score_chart(score, {**song, "sections": song["sections"]})
     assert result["shift"] == 3            # the sheet moved up by 3, as played
     assert result["root"] >= 0.85 and result["majmin"] >= 0.85
+
+
+def test_the_form_needs_no_alignment():
+    song = {"sections": [{"name": "intro"}, {"name": "verse"}, {"name": "chorus"}, {"name": "verse"},
+                         {"name": "chorus"}, {"name": "tag"}]}
+    assert chord_eval.form_score(["intro", "verse", "chorus", "verse", "chorus", "interlude"], song) == 1.0
+    assert chord_eval.form_score(["intro", "verse", "verse", "chorus", "verse", "chorus", "interlude"], song) == 1.0
+    assert chord_eval.form_score(["chorus"] * 6, song) == 1 - 5 / 6

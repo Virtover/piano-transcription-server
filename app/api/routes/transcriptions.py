@@ -890,7 +890,7 @@ async def get_sheet_music(
     try:
         return await sheet_music_routes.job_sheet_music(
             request, job_id, lambda: variant_bytes(job_id, job, variant), job.get("title") or None,
-            format == "musicxml", (lambda: lyric_starts(job_id, job)) if has_lyrics(job) else None,
+            format == "musicxml", (lambda: chart_lyrics(job_id, job)) if has_lyrics(job) else None,
         )
     except StorageUnavailable as error:
         raise HTTPException(status_code=503, detail=STORAGE_UNAVAILABLE) from error
@@ -929,18 +929,24 @@ def get_lyrics(
     return document
 
 
-def lyric_starts(job_id: str, job: dict[str, str]) -> list[float] | None:
-    """The start in seconds of each of a job's lyric lines, in the stored order (the lyrics' own indices), for
-    its chord chart; None without lyrics. A line without a usable start keeps its place as NaN."""
+def chart_lyrics(job_id: str, job: dict[str, str]) -> list[tuple[float, float, str]] | None:
+    """A job's lyric lines as (start, end, text), in the stored order (the lyrics' own indices), for its chord
+    chart; None without lyrics. A line that is not one keeps its place as (NaN, NaN, "")."""
     data = stored_file_bytes(job_id, job, variants.LYRICS_FILE_NAME, lyrics.MAX_LYRICS_BYTES)
     document = lyrics.read_lyrics(data) if data is not None else None
     if document is None:
         return None
-    starts = []
+    lines = []
     for line in document["lines"][:lyrics.MAX_LINES]:
-        start = line.get("start") if isinstance(line, dict) else None
-        starts.append(float(start) if isinstance(start, (int, float)) and not isinstance(start, bool) else math.nan)
-    return starts
+        line = line if isinstance(line, dict) else {}
+        start, end, text = line.get("start"), line.get("end"), line.get("text")
+        number = (int, float)
+        if not isinstance(start, number) or isinstance(start, bool):
+            start = math.nan
+        if not isinstance(end, number) or isinstance(end, bool):
+            end = start
+        lines.append((float(start), float(end), text[:lyrics.MAX_LINE_CHARS] if isinstance(text, str) else ""))
+    return lines
 
 
 def stored_file_bytes(job_id: str, job: dict[str, str], name: str, limit: int) -> bytes | None:
