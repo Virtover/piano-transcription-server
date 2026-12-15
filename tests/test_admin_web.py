@@ -1214,6 +1214,21 @@ def test_a_developer_ad_is_stored_from_the_page_with_its_images(writable):
     assert client.get("/api/ads?ended=true", headers=signed_in()).json()[0]["headline"] == "Still lonely"
 
 
+def test_the_page_makes_apps_show_an_ad_now(writable):
+    client, _, billing = writable
+    assert {"art": "coffee", "product": "Developer Fuel"} in client.get("/api/ads/app", headers=signed_in()).json()
+
+    planned = act(client, "ads.show", {"source": "app", "ad": "coffee"}).json()
+    assert planned["plan"]["product"] == "Developer Fuel" and not planned["serious"]
+    assert controls.developer_ad_to_show(tasks.redis) is None
+    assert apply(client, planned).status_code == 200
+    assert controls.developer_ad_to_show(tasks.redis)["ad"] == "coffee"
+    assert audit_rows(billing)[-1]["action"] == "ads.show"
+
+    refused = act(client, "ads.show", {"source": "stored", "ad": "missing"})
+    assert refused.status_code == 400 and "No ad missing" in refused.json()["detail"]
+
+
 @pytest.mark.parametrize("change, problem", [
     ({"images": ["not base64!"]}, "not base64"),
     ({"images": [base64.b64encode(b"<svg/>").decode()]}, "PNG, JPEG"),

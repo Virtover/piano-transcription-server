@@ -4,8 +4,11 @@ ended, so its ID can be used again with --replace; its images stay stored.
 Images are uploaded only from the admin web page: this command runs in the
 API's container, which sees no files of the host."""
 
-from app import developer_ads
-from app.admin.common import AdminError, check_reason, finish, print_json, proceed, say
+import random
+import uuid
+
+from app import controls, developer_ads
+from app.admin.common import AdminError, audit, check_reason, ensure_audit_log, finish, print_json, proceed, say
 from app.worker import tasks
 
 
@@ -125,6 +128,39 @@ def end(ad_id: str, actor: str, reason: str | None = None) -> dict:
     return {"id": ad_id, "changed": tasks.billing.end_developer_ad(ad_id, actor, reason)}
 
 
+def show_plan(source: str, ad: str) -> dict:
+    """What show would ask for. source is "stored", an ad of the server by
+    its ID, or "app", one of the app's own by its drawing, or random."""
+    if source == "stored":
+        item = end_plan(ad)
+        if item["state"] != "shown":
+            raise AdminError(f"{ad} has ended; show it again first")
+        product = item["product"]
+    elif source == "app":
+        if ad != "random" and ad not in developer_ads.APP_ADS:
+            raise AdminError(f"The app's own ads are random, {', '.join(developer_ads.APP_ADS)}")
+        product = developer_ads.APP_ADS.get(ad, "one of the app's own, at random")
+    else:
+        raise AdminError("source is stored or app")
+    return {"source": source, "ad": ad, "product": product, "for_seconds": developer_ads.SHOW_SECONDS}
+
+
+def show(source: str, ad: str, actor: str, reason: str | None = None) -> dict:
+    """Ask every developer's open app to show this ad now. Apps opened
+    within SHOW_SECONDS show it too; each shows it once."""
+    reason = check_reason(reason)
+    show_plan(source, ad)
+    ensure_audit_log()
+    if ad == "random" and source == "app":
+        # Chosen here, so every app shows the same one.
+        ad = random.choice(list(developer_ads.APP_ADS))
+    controls.show_developer_ad(
+        tasks.redis, {"id": uuid.uuid4().hex, "source": source, "ad": ad}, developer_ads.SHOW_SECONDS
+    )
+    audit(actor, "ads.show", target=ad, detail="the app's own" if source == "app" else "stored", reason=reason)
+    return {"source": source, "ad": ad, "for_seconds": developer_ads.SHOW_SECONDS}
+
+
 # --- Command line -------------------------------------------------------------
 
 def run_list(args) -> None:
@@ -158,6 +194,18 @@ def run_add(args) -> None:
         return
     result = add(item, images, args.replace, args.by, args.reason)
     finish(args, result, f"Stored {item['id']}; developers' apps show it after their next refresh", ["ads", "end", item["id"]])
+
+
+def run_show(args) -> None:
+    if (args.id is None) == (args.app is None):
+        raise AdminError("Give the ID of a stored ad, or --app with one of the app's own")
+    source, ad = ("stored", args.id) if args.id is not None else ("app", args.app)
+    plan = show_plan(source, ad)
+    say(args, f"Developers' open apps will show: {plan['product']}")
+    if not proceed(args, plan, would="They will be asked to show it"):
+        return
+    result = show(source, ad, args.by, args.reason)
+    finish(args, result, f"Asked for {result['ad']}; open apps show it within seconds, or once their song stops")
 
 
 def run_end(args) -> None:

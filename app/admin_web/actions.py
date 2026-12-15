@@ -211,6 +211,10 @@ def _ad_id(args: dict) -> dict:
     return {"id": _text(args, "id", length=64)}
 
 
+def _ad_show(args: dict) -> dict:
+    return {"source": _text(args, "source", length=16), "ad": _text(args, "ad", length=64)}
+
+
 def _node_switch(args: dict) -> dict:
     if args.get("on") not in (True, False):
         raise AdminError("on must be true or false")
@@ -353,6 +357,12 @@ ACTIONS: dict[str, Action] = {
         _ad_id,
         lambda args: ads.end_plan(args["id"]),
         lambda args, actor, reason: ads.end(args["id"], actor, reason),
+    ),
+    "ads.show": Action(
+        "Show a developer ad now",
+        _ad_show,
+        lambda args: ads.show_plan(args["source"], args["ad"]),
+        lambda args, actor, reason: ads.show(args["source"], args["ad"], actor, reason),
     ),
     "limits.per_user": Action(
         "Change the per-user job limit",

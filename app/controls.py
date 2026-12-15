@@ -4,6 +4,7 @@ a different per-user job limit, and turning video links off. Each is a Redis
 key that the API reads on every submission, and each can expire on its own.
 Running jobs are never touched."""
 
+import json
 from dataclasses import dataclass
 
 from redis import Redis
@@ -14,6 +15,7 @@ PAUSE_KEY = "controls:pause"
 LINKS_OFF_KEY = "controls:links_off"
 PER_USER_LIMIT_KEY = "controls:per_user_limit"
 BLOCKED_PREFIX = "controls:blocked:"
+DEVELOPER_AD_KEY = "controls:developer_ad"
 
 DEFAULT_PAUSE_MESSAGE = "New transcriptions are paused; try again later"
 DEFAULT_LINKS_OFF_MESSAGE = "Video links are not accepted at the moment; upload the file instead"
@@ -107,6 +109,17 @@ def per_user_job_limit(redis: Redis) -> int:
     """MAX_ACTIVE_JOBS_PER_USER, or the administrator's value while one is set."""
     control = per_user_limit_override(redis)
     return int(control.value) if control is not None else settings.limits.max_active_jobs_per_user
+
+
+def show_developer_ad(redis: Redis, show: dict, seconds: float) -> None:
+    """Ask developers' apps to show an ad now (app.admin.ads.show). It
+    replaces the request before it and ends on its own."""
+    _set(redis, DEVELOPER_AD_KEY, json.dumps(show), seconds)
+
+
+def developer_ad_to_show(redis: Redis) -> dict | None:
+    control = _get(redis, DEVELOPER_AD_KEY)
+    return json.loads(control.value) if control is not None else None
 
 
 def refusal(redis: Redis, user_id: str, link: bool, submission: bool = True) -> tuple[int, str, int | None] | None:

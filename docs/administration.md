@@ -230,12 +230,15 @@ Made-up full-screen ads for [developers' accounts](#-users) only: at random mome
 ```shell
 python scripts/admin.py ads
 python scripts/admin.py ads add --product "Developer Fuel" --headline "Running low on you?" --body "One cup and you're back" --cta Refuel --art coffee --font cursive
+python scripts/admin.py ads show developer-fuel
+python scripts/admin.py ads show --app random
 python scripts/admin.py ads end developer-fuel
 python scripts/admin.py ads --all
 ```
 
 * **`ads`** lists those shown; `--all` also lists ended ones.
 * **`add`** stores an ad with the app's own drawings (`--art`, `random` by default), a `--font` (`random` by default), and `--colors` (two `#rrggbb`, random if left out). The ID is made from the product, like an announcement's; `--replace` overwrites the ad with that ID, and shows it again if it had ended. Images are added only on the page: this command runs in the API's container, which sees no files of the host.
+* **`show`** makes every developer's open app show an ad now: a stored one by its ID, or with `--app` one of the app's own (`random`, or one by its drawing, such as `coffee`). Apps ask about every 10 seconds while open, so it appears within seconds; during a song, once it stops. The request lasts two minutes, so an app opened meanwhile shows it too, and each app shows it once. A newer request replaces it. An app from before this, or with these ads switched off in its settings, shows nothing. On the page: **Show now** beside an ad, and the buttons under **The app's own ads**.
 * **`end`** stops showing one. It is kept, with its images, so it can be shown again with **Show again** on the page or `--replace`.
 
 In read-write mode, **Developer ads → New ad** on the [admin web page](#-admin-web-page) opens the editor, with a preview as the app lays it out: the texts, a font, **🎲 Random font and drawing**, the banner's colours (random each time, or two chosen, with **🎲 Shuffle**), and up to six images (PNG, JPEG, WebP, or GIF, at most 1 MiB each), which the app shows in turn; with none, it draws the chosen drawing. Editing an ad keeps or drops its stored images and adds new ones. An image is recognised by its first bytes, never by its name, and stored once by the SHA-256 of its bytes in the `developer_ad_images` table; ads are rows of `developer_ads`, each saved with its audit entry. Texts are checked like announcements', so no control or invisible character can hide or reorder what is shown. At most 30 are shown at once, 200 are kept in all, and 300 images: an image is never changed or deleted, so it is used again rather than uploaded anew. The page refuses a request over 10 MiB or without its length before reading it, and allows each administrator 20 reviews with images an hour, as each waits in Redis until confirmed. Apps read no more than 256 KiB of the list, 30 ads, and 6 images of 1 MiB each, checked against their SHA-256, whatever server they use.
@@ -326,8 +329,8 @@ To turn the page off at once on the server, stop the service with `docker compos
 Each command is a data function in `app/admin/` that returns plain data, with the command line printing it. Another tool, such as an admin web page, calls the same functions, so it behaves exactly like the commands, including the audit log:
 
 * Reading: `status.collect()`, `jobs.list_jobs()`, `jobs.job_details()`, `users.account()`, `users.find()`, `report.billing_report()`, `limits.current()`, `announce.listing()`, `ads.listing()`, and `audit.entries()`.
-* Changing: `jobs.cancel()`, `jobs.requeue()`, `users.credit()`, `users.delete()`, the functions in `limits`, `announce.add()` and `announce.end()`, with `announce.build()` to check an announcement first, and `ads.add()` and `ads.end()`, with `ads.build()`. Each takes the actor and a reason for the audit log. The reason is required by `jobs.cancel()`, `jobs.requeue()`, `users.credit()`, `users.delete()`, and `limits.block()`, and refused if it contains an email address.
-* Confirming: `jobs.cancel_plan()`, `jobs.requeue_plan()`, `users.credit_plan()`, `users.delete_plan()`, `announce.add_plan()`, `announce.end_plan()`, `ads.add_plan()`, and `ads.end_plan()` return what the matching change would do and change nothing. Show it before asking.
+* Changing: `jobs.cancel()`, `jobs.requeue()`, `users.credit()`, `users.delete()`, the functions in `limits`, `announce.add()` and `announce.end()`, with `announce.build()` to check an announcement first, and `ads.add()`, `ads.show()`, and `ads.end()`, with `ads.build()`. Each takes the actor and a reason for the audit log. The reason is required by `jobs.cancel()`, `jobs.requeue()`, `users.credit()`, `users.delete()`, and `limits.block()`, and refused if it contains an email address.
+* Confirming: `jobs.cancel_plan()`, `jobs.requeue_plan()`, `users.credit_plan()`, `users.delete_plan()`, `announce.add_plan()`, `announce.end_plan()`, `ads.add_plan()`, `ads.show_plan()`, and `ads.end_plan()` return what the matching change would do and change nothing. Show it before asking.
 
 A function that cannot do what was asked raises `AdminError` (in `app.admin.common`) with a message for the operator. Durations are in seconds. The functions need the billing database and Redis, so they run in the API container.
 

@@ -288,6 +288,11 @@ def create_app(config=None, verifier: AccessVerifier | None = None, clock=time.t
     def get_ads(email: str = Depends(readable), ended: bool = False):
         return ads.listing(ended=ended)
 
+    @app.get("/api/ads/app")
+    def get_app_ads(email: str = Depends(readable)):
+        """The app's own ads, which it can be asked to show now."""
+        return [{"art": art, "product": product} for art, product in developer_ads.APP_ADS.items()]
+
     @app.get("/api/ads/images/{image}")
     def get_ad_image(image: str, email: str = Depends(readable)):
         try:
