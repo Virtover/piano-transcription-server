@@ -227,7 +227,7 @@ def queue(case: str, mode: str, backend: str) -> tuple[Result, tuple | None, flo
     return result, part, length
 
 
-def finish(result: Result, part, length: float, deadline: float) -> None:
+def finish(result: Result, part, length: float, deadline: float, backend: str = "auto") -> None:
     key = tasks.job_key(result.job_id)
     while time.time() < deadline:
         job = tasks.redis.hgetall(key)
@@ -241,6 +241,11 @@ def finish(result: Result, part, length: float, deadline: float) -> None:
     result.status = job.get("status", "missing")
     result.backend, result.node = job.get("backend"), job.get("node")
     result.seconds = float(job["duration"]) if job.get("duration") else None
+    if backend != "auto" and result.backend != backend:
+        # Moved off the backend under test, such as RunPod failing and the job falling back to local: the
+        # fallback works, but the backend was not tested.
+        result.problems.append(f"ran on {result.backend or 'no backend'}, not {backend}"
+                               + (f": {job['requeue_reason']}" if job.get("requeue_reason") else ""))
     if result.status != "completed":
         result.problems.append(job.get("error_detail") or job.get("error") or f"ended {result.status}")
         return
@@ -415,7 +420,7 @@ def run(args) -> None:
     results = []
     for result, part, length in started:
         try:
-            finish(result, part, length, deadline)
+            finish(result, part, length, deadline, args.backend)
         finally:
             if not args.keep:
                 clean(result.job_id)

@@ -286,3 +286,21 @@ def test_the_chord_chart_check():
     problems = e2e.chart_problems(wrong, e2e.midi_notes(data))
     assert any("F#" in p for p in problems) and any("outside the bars" in p for p in problems)
     assert e2e.chart_problems({"measures": []}, []) == ["is missing"]
+
+
+def test_a_job_that_left_the_backend_under_test_fails(fake_server, capsys, monkeypatch):
+    # RunPod failed and the job fell back to this server's workers: the fallback works, the backend was not tested.
+    settings, sent, _ = fake_server
+    monkeypatch.setattr(e2e.routing, "outsourcing_enabled", lambda: True)
+    original = tasks.send_job
+
+    def fall_back(job_id, backend, *arguments, **options):
+        original(job_id, backend, *arguments, **options)
+        tasks.redis.hset(tasks.job_key(job_id), mapping={"backend": "local",
+                                                          "requeue_reason": "Remote transcription failed"})
+
+    monkeypatch.setattr(tasks, "send_job", fall_back)
+    with pytest.raises(AdminError, match="1 of 1 end-to-end checks failed"):
+        e2e.run(args(backend="remote", case="clip"))
+    output = capsys.readouterr().out
+    assert "ran on local, not remote: Remote transcription failed" in output and "FAIL" in output
