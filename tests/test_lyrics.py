@@ -415,3 +415,77 @@ def test_real_yt_dlp_writes_the_track_beside_the_audio(tmp_path, media_server, c
     assert CAPTION_TRACK.file(output).exists() is written
     assert not (output / "captions.de.vtt").exists()
     assert ("Unable to download video subtitles" in result.stderr) is not written
+
+
+# --- Crashes and hostile files -------------------------------------------------------------------
+
+def test_hostile_files_parse_in_bounded_time():
+    size = lyrics.MAX_CAPTION_BYTES - 100
+    hostile = [
+        b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n" + (b"<" * 199 + b"a") * (size // 200),
+        b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n" + b"[" * size,
+        b"WEBVTT\n\n" + b"00:00:01.000 --> 00:00:02.000\nx\n\n" * (size // 32),
+        b"WEBVTT\n\n" + b"00:00:01.000 --> " * (size // 17),
+        b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n" + b"&amp;" * (size // 5),
+    ]
+    for data in hostile:
+        started = time.monotonic()
+        parse_vtt(data, automatic=True)
+        parse_vtt(data)
+        assert time.monotonic() - started < 10
+
+
+def test_a_crash_writing_the_lyrics_leaves_none_and_the_download_goes_on(downloads, tmp_path, monkeypatch):
+    def power_cut(*args):
+        raise OSError("power cut")
+
+    monkeypatch.setattr(variants.os, "replace", power_cut)
+
+    downloaded = audio.download_audio("https://youtube.com/watch?v=1", tmp_path, captions=CAPTION_TRACK)
+
+    assert downloaded.path.name == "audio.wav"
+    assert not (tmp_path / variants.LYRICS_FILE_NAME).exists()
+    assert not [path for path in tmp_path.iterdir() if path.name.startswith(".")]
+
+
+def test_a_crash_between_storing_and_completing_marks_nothing(api_context, monkeypatch):
+    from app.worker import tasks
+
+    client, _, _ = api_context
+    job_id = "crash-job"
+    folder = tasks.job_dir(job_id)
+    folder.mkdir(parents=True)
+    (folder / variants.LYRICS_FILE_NAME).write_text(json.dumps(lyrics.lyrics_document(CaptionTrack("en"), [])))
+    tasks.redis.hset(tasks.job_key(job_id), mapping={"status": "processing", "source_url": "https://y.com/v"})
+    assert tasks.store_lyrics(job_id, folder)
+
+    def crash(path):
+        raise RuntimeError("worker died")
+
+    monkeypatch.setattr(tasks, "check_midi", crash)
+    with pytest.raises(RuntimeError):
+        tasks.complete_job(job_id, folder / variants.RAW_FILE_NAME, has_lyrics=True)
+
+    # The file alone is never offered: the field comes only with completion.
+    assert tasks.redis.hget(tasks.job_key(job_id), lyrics.STORED_FIELD) is None
+    assert client.get(f"/api/transcriptions/{job_id}").json()["lyrics"] is False
+
+
+def test_storage_that_fails_leaves_the_job_without_lyrics(tmp_path, monkeypatch):
+    from app.worker import tasks
+
+    (tmp_path / variants.LYRICS_FILE_NAME).write_text("{}")
+
+    class Failing:
+        def save_variant(self, *args, **kwargs):
+            raise tasks.job_storage.StorageUnavailable("bucket down")
+
+    monkeypatch.setattr(tasks, "storage", lambda: Failing())
+    assert tasks.store_lyrics("job", tmp_path) is False
+    assert tasks.store_lyrics("job", tmp_path / "missing") is False
+
+
+def test_language_codes_cannot_leave_the_folder(tmp_path):
+    for code in ("../../etc/passwd", "en/../x", "en\x00", "en vtt", "e"):
+        assert CaptionTrack.parse(f"manual:{code}") is None
+        assert choose_track({"subtitles": {code: track("vtt")}}) is None
