@@ -97,6 +97,18 @@ class Progress:
             runpod.serverless.progress_update(self.job, {"progress": round(value, 4)})
 
 
+# The most of an unexpected error's message sent back to the server, whose
+# logs are the only ones at hand: RunPod's worker logs are in its console.
+ERROR_SUMMARY_CHARS = 200
+
+
+def error_summary(error: Exception) -> str:
+    """The error's type and the first line of its message, cut short: enough
+    to tell an ImportError's missing module from another's."""
+    message = str(error).strip().splitlines()[0][:ERROR_SUMMARY_CHARS] if str(error).strip() else ""
+    return f"{type(error).__name__}: {message}" if message else type(error).__name__
+
+
 def transcribe_job(job: dict) -> dict:
     """Handle one request. Runs in a thread; the batcher combines requests
     that arrive within WORKER_BATCH_TIMEOUT of each other."""
@@ -170,7 +182,7 @@ def transcribe_job(job: dict) -> dict:
         return {"error": str(error)}
     except Exception as error:
         logger.exception("Transcription failed")
-        return {"error": f"Transcription failed on the remote worker ({type(error).__name__})"}
+        return {"error": f"Transcription failed on the remote worker ({error_summary(error)})"}
 
 
 async def handler(job: dict) -> dict:
