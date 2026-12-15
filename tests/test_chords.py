@@ -417,3 +417,10 @@ def test_lyric_lines_close_together_share_a_line():
     beat = 60 / 70
     chart = sheet_music.generate(unmetered, lyric_starts=[10 * beat, 13 * beat, 30 * beat]).chart
     assert [words for words in chart["line_lyrics"] if words] == [[0, 1], [2]]
+
+
+def test_endless_pedalling_is_bounded(monkeypatch):
+    monkeypatch.setattr(sheet_music, "MAX_NOTES", 50)
+    meta = [pedal(i / 10, i % 2 == 0) for i in range(400)]
+    chart = chart_of(midi_bytes([(0, 4, 60), (0, 4, 64), (0, 4, 67)], meta))
+    assert chord_at(chart, 0) == "C"

@@ -212,9 +212,10 @@ def _contents(midi: mido.MidiFile):
                 if message.value >= PEDAL_DOWN:
                     pressed.setdefault(message.channel, tick)
                 elif message.channel in pressed:
-                    pedals.append((message.channel, pressed.pop(message.channel), tick))
-                    if len(pedals) > MAX_NOTES:
-                        raise SheetMusicError(f"The MIDI file has more than {MAX_NOTES} pedal presses")
+                    down = pressed.pop(message.channel)
+                    # Past MAX_NOTES presses the rest are not heard: the pedal only helps the chart.
+                    if len(pedals) < MAX_NOTES:
+                        pedals.append((message.channel, down, tick))
             elif kind == "set_tempo":
                 tempos.append((tick, message.tempo))
             elif kind == "time_signature":
