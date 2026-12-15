@@ -54,9 +54,11 @@ def test_sections_are_found_and_named():
     sections = chart["sections"]
     named = [(s["name"], s["start"], s["end"]) for s in sections]
     # The intro has the verse's chords, so it is part of the first verse; the rest is the song's form.
+    # Sections with the same chords back to back are one, played twice: "bridge x2", not bridge 1 and 2.
     assert named == [("verse", 0, 12), ("chorus", 12, 20), ("verse", 20, 32), ("chorus", 32, 40),
-                     ("bridge", 40, 48), ("bridge", 48, 56), ("chorus", 56, 64), ("chorus", 64, 72)]
-    assert [s["number"] for s in sections] == [1, 1, 2, 2, 1, 2, 3, 4]
+                     ("bridge", 40, 56), ("chorus", 56, 72)]
+    assert [s.get("times", 1) for s in sections] == [1, 1, 1, 1, 2, 2]
+    assert [s["number"] for s in sections] == [1, 1, 2, 2, 0, 3]
     choruses = [s for s in sections if s["name"] == "chorus"]
     assert len({s["group"] for s in choruses}) == 1
     assert "repeat_of" not in choruses[0] and all(s["repeat_of"] == 1 for s in choruses[1:])
@@ -67,7 +69,8 @@ def test_a_file_whose_bars_mean_nothing_has_chords_by_time():
     data = songs.midi(GLEBOKO_BEATS, tempo_map=False, drift=0.1, wobble=0.04, jitter=0.08)
     chart = chart_of(data)
     assert chart["metered"] is False
-    assert chart["tempo"] is None and chart["meter"] is None and chart["sections"] == []
+    assert chart["tempo"] is None and chart["meter"] is None
+    assert chart["section_unit"] == "changes"
     # Each beat of the song, by its time.
     seconds = []
     elapsed = 0.0
@@ -150,7 +153,7 @@ def test_silence_is_no_chord():
 def test_the_chart_comes_with_the_score_as_json():
     body = json.loads(sheet_music.render(songs.midi(GLEBOKO_BEATS[:64]), "Głęboko tak", musicxml=False))
     chart = body["chart"]
-    assert set(chart) == {"metered", "key", "tempo", "meter", "chords", "changes", "sections"}
+    assert set(chart) == {"metered", "key", "tempo", "meter", "chords", "changes", "sections", "section_unit"}
     for change in chart["changes"]:
         assert 0 <= change["measure"] < len(body["measures"])
         assert change["chord"] is None or 0 <= change["chord"] < len(chart["chords"])
@@ -171,8 +174,9 @@ def test_random_files_always_make_a_chart_within_bounds():
         score = sheet_music.generate(midi_bytes(notes, meta))
         chart = score.chart
         json.dumps(chart)
+        units = len(score.measures) if chart["section_unit"] == "bars" else len(chart["changes"])
         for section in chart["sections"]:
-            assert 0 <= section["start"] < section["end"] <= len(score.measures)
+            assert 0 <= section["start"] < section["end"] <= units
         assert chart["sections"] == sorted(chart["sections"], key=lambda s: s["start"])
 
 
@@ -257,3 +261,28 @@ def test_a_compound_meter_has_its_chords_on_dotted_quarters():
     chart = chart_of(midi_bytes(notes, [(0, mido.MetaMessage("time_signature", numerator=6, denominator=8))]))
     assert chart["meter"] == [6, 8]
     assert [chord_at(chart, i * 6) for i in range(len(beats))] == beats
+
+
+def test_a_chart_without_bars_is_still_written_in_lines_and_sections():
+    chart = chart_of(songs.midi(GLEBOKO_BEATS, tempo_map=False, drift=0.1, wobble=0.04, jitter=0.08))
+    lines, changes = chart["lines"], chart["changes"]
+    # Lines cover every change once, in order, a few chords each.
+    assert lines[0][0] == 0 and lines[-1][1] == len(changes)
+    assert all(a[1] == b[0] for a, b in zip(lines, lines[1:])) and all(1 <= end - start <= 8 for start, end in lines)
+
+    def line(start, end):
+        return " ".join(chart["chords"][c["chord"]]["root"] + chart["chords"][c["chord"]]["simple"]
+                        for c in changes[start:end] if c["chord"] is not None)
+
+    # The verse's line, as the chord sheet writes it, is found as a line of its own.
+    assert sum(line(*span) == "D F#m G A" for span in lines) >= 2
+    sections = chart["sections"]
+    assert sections[0]["start"] == 0 and sections[-1]["end"] == len(changes)
+    assert all(s["name"] == "section" for s in sections)
+    starts = {start for start, _ in lines}
+    assert all(s["start"] in starts for s in sections)
+
+
+def test_a_metered_chart_counts_its_sections_in_bars():
+    chart = chart_of(songs.midi(GLEBOKO_BEATS))
+    assert chart["section_unit"] == "bars" and "lines" not in chart

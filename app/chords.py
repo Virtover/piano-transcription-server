@@ -83,6 +83,8 @@ MIN_TEMPO_MAP = 8
 STEADY_SPREAD = 0.08
 # Sections.
 PHRASE_BARS = 4
+# Without bars, chords between repeated patterns are written this many to a line.
+LINE_CHORDS = 4
 SAME_PHRASE = 0.75
 MAX_GROUPS = 40
 MAX_NGRAM = 4
@@ -524,11 +526,96 @@ def _name(spans: list[list]) -> list[dict]:
         if first != i:
             section["repeat_of"] = first
         sections.append(section)
-    # A name that comes once is not numbered ("bridge", not "bridge 1").
+    return _fold(sections)
+
+
+def _fold(sections: list[dict]) -> list[dict]:
+    """Sections of the same group back to back as one, played times times ("bridge x2", not bridge 1 and bridge 2);
+    then numbered by name, a name that comes once not numbered, and repeat_of the first of the group."""
+    folded: list[dict] = []
     for section in sections:
-        if numbers[section["name"]] == 1:
-            section["number"] = 0
-    return sections
+        previous = folded[-1] if folded else None
+        if previous is not None and previous["group"] == section["group"] and previous["end"] == section["start"]:
+            previous["end"] = section["end"]
+            previous["times"] = previous.get("times", 1) + 1
+        else:
+            folded.append({k: v for k, v in section.items() if k not in ("repeat_of", "number")})
+    counts: dict[str, int] = {}
+    for section in folded:
+        counts[section["name"]] = counts.get(section["name"], 0) + 1
+    numbers: dict[str, int] = {}
+    first: dict[int, int] = {}
+    for index, section in enumerate(folded):
+        numbers[section["name"]] = numbers.get(section["name"], 0) + 1
+        section["number"] = numbers[section["name"]] if counts[section["name"]] > 1 else 0
+        if section["group"] in first:
+            section["repeat_of"] = first[section["group"]]
+        else:
+            first[section["group"]] = index
+    return folded
+
+
+def _silent(line: list) -> bool:
+    return isinstance(line[2], tuple) and line[2][:1] == ("silence",)
+
+
+def _by_changes(tokens: list) -> tuple[list[list[int]], list[dict]]:
+    """Lines and sections of a chart without bars, from its chord changes alone (tokens, None for no chord): a
+    pattern of up to MAX_NGRAM chords that repeats is a line (D F#m7 G A), chords between patterns are packed in
+    lines of LINE_CHORDS, and lines that repeat together are a section. Lines as [first change, end change]."""
+    ids: dict = {}
+    symbols = [None if token is None else ids.setdefault(token, len(ids)) for token in tokens]
+    merged, rules = _merge_runs(symbols)
+    lines: list[list] = []      # [start, end, key]
+    loose: list[int] = []
+    position = 0
+
+    def flush() -> None:
+        while loose:
+            part = loose[:LINE_CHORDS]
+            del loose[:LINE_CHORDS]
+            lines.append([part[0], part[-1] + 1, tuple(symbols[i] for i in part)])
+
+    for symbol in merged:
+        length = _length(symbol, rules)
+        if symbol is None:
+            flush()
+            # No chord joins the line before it, as silence joins its section.
+            if lines and lines[-1][1] == position:
+                lines[-1][1] += length
+            else:
+                lines.append([position, position + length, ("silence", position)])
+        elif symbol in rules:
+            flush()
+            lines.append([position, position + length, symbol])
+        else:
+            loose.append(position)
+        position += length
+    flush()
+    lines.sort()
+    # Short neighbours joined up to LINE_CHORDS chords (D F#m + G A is one line, as a chord sheet writes it); a line
+    # of no chord stays apart.
+    joined: list[list] = []
+    for line in lines:
+        previous = joined[-1] if joined else None
+        if (previous is not None and not _silent(previous) and not _silent(line)
+                and line[1] - previous[0] <= LINE_CHORDS):
+            previous[1], previous[2] = line[1], ("joined", previous[2], line[2])
+        else:
+            joined.append(line)
+    lines = joined
+    # Each line read as a bar is read with chords: phrases of lines, grouped and named the same way.
+    labels = [tuple(symbols[start:end]) for start, end, _ in lines]
+    spans = [[lines[section["start"]][0], lines[section["end"] - 1][1], section]
+             for section in _sections(labels, True)]
+    for number, span in enumerate(spans, 1):
+        section = span[2]
+        section["start"], section["end"] = span[0], span[1]
+        # Without bars the phrases are uneven, and guessed names mislead: every section is a neutral one, numbered,
+        # its group still telling which repeat (the user names them).
+        section["name"] = "section"
+        section["number"] = number if len(spans) > 1 else 0
+    return [[start, end] for start, end, _ in lines], [section for _, _, section in spans]
 
 
 # --- the chart ------------------------------------------------------------------------------------------------------
@@ -622,6 +709,13 @@ def chart(notes, onsets: list[int], step: float, measures, tempos, ticks_per_bea
                         "seconds": seconds_at(start), "chord": chord})
         t = end
 
+    lines = None
+    if not metered:
+        # No bars to follow: lines and sections of the changes themselves, so the chart is still read in phrases.
+        tokens = [None if c["chord"] is None else (table[c["chord"]]["root_pc"], table[c["chord"]]["simple"])
+                  for c in changes]
+        lines, sections = _by_changes(tokens)
+
     end_tick = max((note.end for note in notes), default=0) * step
     return {
         "metered": metered,
@@ -631,4 +725,7 @@ def chart(notes, onsets: list[int], step: float, measures, tempos, ticks_per_bea
         "chords": table,
         "changes": changes,
         "sections": sections,
+        # What sections count: bars, or (not metered) chord changes, which lines group.
+        "section_unit": "bars" if metered else "changes",
+        **({"lines": lines} if lines is not None else {}),
     }
