@@ -13,6 +13,7 @@ from typing import Any, Callable
 
 from app import video_sites
 from app.clips import Clip
+from app.lyrics import CaptionTrack, make_lyrics, remove_caption_files
 from app.errors import SourceError, UserFacingError
 from app.transcription.cancellation import TranscriptionCancelled
 from app.transcription.device import cpu_thread_count
@@ -96,11 +97,13 @@ def download_audio(
     cancellation_callback: CancellationCallback | None = None,
     max_seconds: float | None = None,
     clip: Clip | None = None,
+    captions: CaptionTrack | None = None,
 ) -> DownloadedAudio:
     """Download with the info the API saved when it checked the video, so
     the site is asked once per job. Without recent info, or if its links no
     longer work, yt-dlp asks the site once more: never after the site
-    refused this server, or said the video cannot be read."""
+    refused this server, or said the video cannot be read. With captions,
+    the same run writes that track beside the audio (app.lyrics)."""
     safe_url = ensure_safe_source_url(str(source_url))
     site = video_sites.site_of(safe_url)
     info_path = saved_video_info(output_dir)
@@ -109,7 +112,8 @@ def download_audio(
     if info_path is not None:
         try:
             result = download_from_site(
-                site, ["--load-info-json", str(info_path)], output_dir, cancellation_callback, paced=False
+                site, ["--load-info-json", str(info_path)], output_dir, cancellation_callback, paced=False,
+                captions=captions,
             )
         except SourceError as error:
             # Only an unexplained failure, such as expired audio links.
@@ -119,7 +123,8 @@ def download_audio(
             info_path.unlink(missing_ok=True)
             remove_downloads(output_dir)
     if result is None:
-        result = download_from_site(site, ["--", safe_url], output_dir, cancellation_callback)
+        # A track the first run wrote is not downloaded again.
+        result = download_from_site(site, ["--", safe_url], output_dir, cancellation_callback, captions=captions)
 
     json_lines = [
         line
@@ -168,6 +173,8 @@ def download_audio(
     )
 
     downloaded_path.unlink()
+    if captions is not None:
+        write_lyrics(output_dir, captions, clip, max_seconds)
 
     return DownloadedAudio(
         path=wav_path,
@@ -182,23 +189,39 @@ def download_from_site(
     output_dir: Path,
     cancellation_callback: CancellationCallback | None = None,
     paced: bool = True,
+    captions: CaptionTrack | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """run_yt_dlp once site may be contacted, in one of its download places;
     see app.video_sites. Its failures become SourceErrors that say what went
-    wrong."""
+    wrong.
+
+    captions, a track to write beside the audio, adds one request to the
+    site within the same run, its place, and its breaker: the run is then
+    paced as one that reads the site's pages. While the site is recovering
+    from a refusal, the run asks for the audio only. A failed caption is a
+    warning that never fails the run and is not asked for again; a rate
+    limit in it opens the breaker (video_sites.caption_failure)."""
+    if captions is not None and video_sites.recovering(site):
+        captions = None
+    paced = paced or captions is not None
     with video_sites.access(site, SITE_WAIT, paced=paced, download=True, cancelled=cancellation_callback):
         try:
-            return run_yt_dlp(source, output_dir, cancellation_callback)
+            result = run_yt_dlp(source, output_dir, cancellation_callback, captions=captions)
         except subprocess.CalledProcessError as error:
             raise video_sites.failure(site, error) from error
+        if captions is not None:
+            video_sites.caption_failure(site, result.stderr)
+        return result
 
 
 def run_yt_dlp(
     source: list[str],
     output_dir: Path,
     cancellation_callback: CancellationCallback | None = None,
+    captions: CaptionTrack | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Download source, a URL or saved info, to output_dir/download.*."""
+    """Download source, a URL or saved info, to output_dir/download.*, and
+    with captions that track to output_dir/captions.<language>.vtt."""
     return run_process(
         [
             "yt-dlp",
@@ -221,10 +244,21 @@ def run_yt_dlp(
             "--print-json",
             "-o",
             str(output_dir / "download.%(ext)s"),
+            *(captions.yt_dlp_options(output_dir) if captions is not None else []),
             *source,
         ],
         cancellation_callback=cancellation_callback,
     )
+
+
+def write_lyrics(output_dir: Path, captions: CaptionTrack, clip: Clip | None, max_seconds: float | None) -> None:
+    """lyrics.json from the track the download wrote, if it did; a failure
+    is logged, never raised: the job goes on without lyrics."""
+    try:
+        if make_lyrics(output_dir, captions, clip, max_seconds) is None:
+            logger.info("No lyrics from the %s captions", captions.field())
+    except Exception:
+        logger.warning("Lyrics could not be made from the %s captions", captions.field(), exc_info=True)
 
 
 def remove_downloads(output_dir: Path) -> None:
@@ -329,6 +363,8 @@ def remove_audio_files(output_dir: Path, keep_upload: bool = False) -> None:
             path.unlink(missing_ok=True)
         elif path.name == VIDEO_INFO_FILE_NAME and not keep_upload:
             path.unlink(missing_ok=True)
+    if not keep_upload:
+        remove_caption_files(output_dir)
 
 
 def run_process(
@@ -416,10 +452,12 @@ def fetch_audio(
     cancellation_callback: CancellationCallback | None = None,
     max_seconds: float | None = None,
     clip: Clip | None = None,
+    captions: CaptionTrack | None = None,
 ) -> DownloadedAudio:
     """Download source_url, or convert upload_path, to 44.1 kHz mono WAV,
     at most about max_seconds long: the duration the job was charged for.
-    With clip, only that part of it.
+    With clip, only that part of it. With captions, a source_url's download
+    also writes that caption track (app.lyrics).
 
     Progress range: 0.03 - 0.05 before the download starts.
     """
@@ -452,6 +490,7 @@ def fetch_audio(
             cancellation_callback=cancellation_callback,
             max_seconds=max_seconds,
             clip=clip,
+            captions=captions,
         )
 
     if metadata_callback:

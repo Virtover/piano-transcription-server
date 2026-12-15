@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field, HttpUrl, StringConstraints
 from redis import Redis
 
-from app import clips, disk, job_limits, job_storage, maintenance, variants, video_check, video_info
+from app import clips, disk, job_limits, job_storage, lyrics, maintenance, variants, video_check, video_info
 from app.job_storage import StorageUnavailable, delete_job_files
 from app.maintenance import NoticeResponse
 from app.config import settings
@@ -73,6 +73,7 @@ Style = Annotated[str, StringConstraints(max_length=32)]
 Variant = Literal["raw", "full", "advanced", "intermediate", "easy", "beginner"]
 assert set(Variant.__args__) == set(variants.ORDER)
 VARIANT_UNAVAILABLE = "variant_unavailable"
+LYRICS_UNAVAILABLE = "lyrics_unavailable"
 
 
 class CreateTranscriptionRequest(BaseModel):
@@ -146,6 +147,8 @@ class TranscriptionStatusResponse(BaseModel):
     # The MIDI files GET /{job_id}/midi?variant= returns, once completed: in
     # the order of app.variants.ORDER, raw always last. Empty before then.
     variants: list[str] = []
+    # Whether GET /{job_id}/lyrics has the video's lyrics, once completed.
+    lyrics: bool = False
     # Only for a developer's account.
     developer: DeveloperJobDetails | None = None
 
@@ -546,6 +549,10 @@ def submit_link(
             # worker on this machine fetched.
             job_storage.storage().release(folder)
     fields = {**fields, "source_url": source_url}
+    # The caption track the worker's download writes for the lyrics.
+    track = lyrics.track_of(video.info, bool(video.info.get(video_check.DELEGATED_MARK)))
+    if settings.worker.lyrics and track is not None:
+        fields[lyrics.JOB_FIELD] = track.field()
     # Clients see the title while the job waits; the download updates it.
     metadata = video_info.video_metadata(video.info, source_url)
     if metadata["title"]:
@@ -712,6 +719,7 @@ def get_transcription(
         **clip_times(job),
         maintenance=current_notice(),
         variants=variants.job_variants(job) if job.get("status") == "completed" else [],
+        lyrics=has_lyrics(job),
         developer=developer_details(job_id, job) if billing.is_developer(job.get("user_id")) else None,
     )
 
@@ -885,6 +893,66 @@ async def get_sheet_music(
         )
     except StorageUnavailable as error:
         raise HTTPException(status_code=503, detail=STORAGE_UNAVAILABLE) from error
+
+
+def has_lyrics(job: dict[str, str]) -> bool:
+    return job.get("status") == "completed" and job.get(lyrics.STORED_FIELD) == "1"
+
+
+@router.get("/{job_id}/lyrics")
+def get_lyrics(
+    job_id: str,
+    user: AuthenticatedUser | None = Depends(current_user),
+):
+    """The lyrics of a finished video link's job, from the video's captions
+    (app.lyrics), for its owner only: they are the uploader's text."""
+    job = redis.hgetall(job_key(job_id))
+    if not job:
+        raise HTTPException(status_code=404, detail="Transcription job not found")
+    require_job_owner(job, user.user_id if user else None)
+    if job.get("status") != "completed":
+        raise HTTPException(status_code=409, detail="Transcription is not completed")
+    missing = HTTPException(
+        status_code=404,
+        detail={"message": "This transcription has no lyrics", "error_code": LYRICS_UNAVAILABLE},
+    )
+    if not has_lyrics(job):
+        raise missing
+    try:
+        data = stored_file_bytes(job_id, job, variants.LYRICS_FILE_NAME, lyrics.MAX_LYRICS_BYTES)
+    except StorageUnavailable as error:
+        raise HTTPException(status_code=503, detail=STORAGE_UNAVAILABLE) from error
+    document = lyrics.read_lyrics(data) if data is not None else None
+    if document is None:
+        raise missing
+    return document
+
+
+def stored_file_bytes(job_id: str, job: dict[str, str], name: str, limit: int) -> bytes | None:
+    """A file kept beside the job's result, found as get_midi finds it: only
+    the job's own; None when it is gone or larger than limit."""
+    path = job.get("result")
+    if not path:
+        raise HTTPException(status_code=500, detail="Result path missing")
+    key = job_storage.s3_key(path)
+    if key is not None:
+        if key != job_storage.S3JobStorage.key(job_id, job_storage.RESULT_FILE_NAME):
+            raise HTTPException(status_code=500, detail="Invalid result path")
+        bucket, _ = job_storage.stored_result(path)
+        body = bucket.read_result(job_storage.S3JobStorage.key(job_id, name))
+        return body if body is not None and len(body) <= limit else None
+    result_path = Path(path)
+    try:
+        result_path.resolve().relative_to(job_storage.job_dir(job_id).resolve())
+    except ValueError as error:
+        raise HTTPException(status_code=500, detail="Invalid result path") from error
+    file = result_path.parent / name
+    try:
+        if file.stat().st_size > limit:
+            return None
+        return file.read_bytes()
+    except OSError:
+        return None
 
 
 def variant_bytes(job_id: str, job: dict[str, str], variant: str) -> bytes:

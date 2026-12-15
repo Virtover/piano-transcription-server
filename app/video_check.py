@@ -3,8 +3,8 @@ charged. The API checks links itself. In a home cluster, while a video site
 refuses the hub's address, it asks a node that reaches the site from
 another address and runs the `check` task (app/cluster.py).
 
-A node answers with the length and the metadata clients see, never the
-full info: the API would save that for the worker's download, and a node
+A node answers with the length, the metadata clients see, and the caption
+track chosen for lyrics (app.lyrics), never the full info: the API would save that for the worker's download, and a node
 taken over by a malicious file could fill it with addresses for yt-dlp to
 fetch elsewhere. The worker then reads the link from the site itself."""
 
@@ -17,7 +17,7 @@ from typing import Any
 
 from redis import Redis
 
-from app import cluster, video_info, video_sites
+from app import cluster, lyrics, video_info, video_sites
 from app.config import settings
 from app.errors import SourceBusy, SourceError, SourceTemporarilyUnavailable, SourceTimedOut, SourceUnsupported
 from app.errors import SourceVideoUnavailable
@@ -128,6 +128,10 @@ def answer(redis: Redis, request: str, safe_url: str) -> None:
     try:
         info = read_video_info(redis, ensure_safe_source_url(safe_url), take_slot=False)
         reply = {"info": {name: info.get(name) for name in DELEGATED_FIELDS}}
+        track = lyrics.choose_track(info)
+        if track is not None:
+            # Only the choice: the worker's download writes the track.
+            reply["info"]["caption_track"] = track.field()
     except SourceError as error:
         reply = {"error": {"kind": type(error).__name__, "message": str(error), "retry_after": error.retry_after}}
     except Exception:
@@ -170,4 +174,7 @@ def parse_answer(text: str) -> dict[str, Any]:
             cleaned[name] = value[:TEXT_LIMIT]
         elif isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
             cleaned[name] = value
+    track = lyrics.CaptionTrack.parse(info.get("caption_track"))
+    if track is not None:
+        cleaned["caption_track"] = track.field()
     return cleaned

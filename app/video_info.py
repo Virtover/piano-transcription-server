@@ -12,12 +12,15 @@ VIDEO_INFO_FILE_NAME = "video.info.json"
 # The audio links in the info are signed and expire, on YouTube after about
 # six hours. Older info is not used; the worker asks the site again.
 VIDEO_INFO_MAX_AGE = 3600
-# Large fields the download does not use.
+# Large fields the download does not use. Of the captions, only the track
+# the lyrics come from is kept (app.lyrics.slim_tracks).
 UNUSED_FIELDS = ("automatic_captions", "subtitles", "requested_subtitles", "heatmap", "thumbnails")
 
 
 def slim(info: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in info.items() if key not in UNUSED_FIELDS}
+    from app.lyrics import slim_tracks
+
+    return {**{key: value for key, value in info.items() if key not in UNUSED_FIELDS}, **slim_tracks(info)}
 
 
 def save_video_info(output_dir: Path, info: dict[str, Any], checked_at: float) -> Path:

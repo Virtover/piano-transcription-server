@@ -333,6 +333,8 @@ class WorkerSettings(BaseSettings):
     max_concurrency: AutoInt = None
     # Give the MIDI the beats and bars of the recording (app/transcription/tempo.py).
     tempo_map: bool = True
+    # Lyrics from a video's captions, written in the audio's download (app/lyrics.py).
+    lyrics: bool = True
     # RAM always left free on the worker's machine or container (app/memory.py):
     # a local job that would leave less waits until running jobs end.
     min_free_ram_gib: float = Field(default=1.0, ge=0, allow_inf_nan=False)

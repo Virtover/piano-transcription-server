@@ -197,6 +197,9 @@ class ServerInfoResponse(BaseModel):
     # Whether POST /api/sheet-music makes sheet music of a MIDI file. Older
     # servers: false.
     sheet_music: bool = False
+    # Whether video links' jobs get lyrics from their captions (WORKER_LYRICS):
+    # a job's status then says lyrics: true when it has some. Older servers: false.
+    lyrics: bool = False
     # Subscription plans, lowest level first; only when billing is enabled.
     subscriptions: list[SubscriptionOffer] | None = None
     # Given once to each new account; only when billing is enabled.
@@ -494,6 +497,7 @@ def server_info() -> ServerInfoResponse:
         trimming=True,
         piano_levels=True,
         sheet_music=True,
+        lyrics=settings.worker.lyrics,
     )
     # Always present, null when nothing is planned.
     notice = maintenance.current(redis)

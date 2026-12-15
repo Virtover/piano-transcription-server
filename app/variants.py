@@ -69,11 +69,13 @@ def file_name(variant: str) -> str:
 
 
 LEVEL_FILE_NAMES = frozenset(file_name(level) for level in LEVELS)
+# The job's lyrics from the video's captions (app.lyrics), kept with the result.
+LYRICS_FILE_NAME = "lyrics.json"
 
 
 def is_result_file(name: str) -> bool:
     """Whether a kept file is part of the result (kept until the job expires), not one of its inputs."""
-    return name == RAW_FILE_NAME or name in LEVEL_FILE_NAMES
+    return name == RAW_FILE_NAME or name in LEVEL_FILE_NAMES or name == LYRICS_FILE_NAME
 
 
 def ordered(levels: Iterable[str]) -> list[str]:

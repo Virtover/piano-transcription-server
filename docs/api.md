@@ -140,7 +140,7 @@ Invoke-RestMethod "http://localhost:8000/api/transcriptions/$($job.job_id)"
 curl "http://localhost:8000/api/transcriptions/$JOB_ID"
 ```
 
-Possible statuses are `queued`, `processing`, `completed`, `failed`, and `cancelled`. The response includes progress from `0` to `1`, source metadata when available, an error on failure, and the current `minutes` balance when billing is enabled. The `error` is written for users, for example `The video could not be downloaded: Video unavailable. This video is private`; the full technical error is only in the server's logs and [job diagnostics](architecture.md#-job-diagnostics). `mode` is `piano` or `ensemble`, in the word the submission used (`transcription` and `arrangement` are the older words), and `style` is always `null`. `backend` is `local` or `remote` and says where the model runs; it can change once if a remote job falls back to the local queue. Progress never goes backwards when that happens. `maintenance` announces a planned restart or shutdown; see [Planned restarts and shutdowns](#-planned-restarts-and-shutdowns). A failed job also has an `error_code`, for the app to act on; see [Error codes](#-error-codes).
+Possible statuses are `queued`, `processing`, `completed`, `failed`, and `cancelled`. The response includes progress from `0` to `1`, source metadata when available, an error on failure, and the current `minutes` balance when billing is enabled. The `error` is written for users, for example `The video could not be downloaded: Video unavailable. This video is private`; the full technical error is only in the server's logs and [job diagnostics](architecture.md#-job-diagnostics). `mode` is `piano` or `ensemble`, in the word the submission used (`transcription` and `arrangement` are the older words), and `style` is always `null`. `backend` is `local` or `remote` and says where the model runs; it can change once if a remote job falls back to the local queue. Progress never goes backwards when that happens. `maintenance` announces a planned restart or shutdown; see [Planned restarts and shutdowns](#-planned-restarts-and-shutdowns). A failed job also has an `error_code`, for the app to act on; see [Error codes](#-error-codes). `lyrics` is `true` once a completed job has [lyrics](#-lyrics).
 
 Cancel a queued or processing job:
 
@@ -173,6 +173,22 @@ curl -L -o transcription.mid "http://localhost:8000/api/transcriptions/$JOB_ID/m
 The MIDI can contain piano notes, velocities, onset and offset information, sustain-pedal events (`CC64`), and other detected MIDI control events. The download returns `409` while processing, `404` for an unknown or missing result (with `error_code` `variant_unavailable` for a [variant](#-ensemble-transcriptions) the job does not have), and `500` for invalid stored result metadata. Add `?variant=` to choose one of an ensemble job's files; every variant is sent the same way as the result.
 
 With `JOB_STORAGE=s3` (see [Job storage](architecture.md#job-storage)), it answers `307 Temporary Redirect` instead, to a signed link to the file in object storage, valid for 5 minutes. Clients must follow the redirect without the `Authorization` header and without the server password: the link carries its own signature, and storage refuses a request with a second one. Most HTTP clients drop those headers when a redirect leads to another host; `curl -L` does. Ask the API again for a new link rather than keeping one.
+
+### 🎤 Lyrics
+
+A video link's job gets the video's lyrics from its captions, when it has any (`WORKER_LYRICS`, on by default; `GET /api/server-info` has `lyrics: true` then). Once the job is completed with them, its status has `lyrics: true`, and `GET /api/transcriptions/{job_id}/lyrics` answers them, for the job's owner only:
+
+```json
+{"source": "captions", "automatic": false, "language": "pl",
+ "lines": [{"start": 12.48, "end": 15.2, "text": "First line of the song"}]}
+```
+
+* The track is the uploader's own in the video's language, else the first of the uploader's by language code; only when the uploader gave none, the site's automatic captions of the video's language, with `automatic: true` (less exact: words misheard, lines split anywhere). `language` is the track's code, such as `pl` or `en-US`.
+* `lines` are in order of `start`; times are in seconds from the start of the job's part, as the MIDI's are, so a [part](#-only-a-part-of-a-video-or-file) gets only its own lines, cut at its ends. Markup, `[Music]`-style notes, music symbols, and speaker marks are removed; automatic captions' repeated (rolling) lines are kept once, from their first showing to their last.
+* Limits: a caption file of at most 4 MB is read, and at most 3,000 lines of at most 200 characters are kept.
+* `404` with `error_code` `lyrics_unavailable` for a job without lyrics: an upload, a video without captions, captions with no words, or captions that could not be downloaded (which never fails or delays the job). `404` also for a job that is not the user's, `409` while the job is not completed.
+* The captions come with the audio, in the same yt-dlp run, which asks the site for nothing else: one more request, for the caption file, within the same download place, pacing, and breaker as the audio. A rate limit on it counts as one on the download; while a site is [recovering from a refusal](#-when-a-video-site-refuses-the-server), downloads ask for the audio only.
+* Captions are the uploader's (or the site's) text. The server keeps them only with the job's result and serves them only to the job's owner, as the MIDI; they are deleted with the job.
 
 ## 🎼 Sheet music
 
@@ -369,6 +385,7 @@ A failed job has an `error_code` next to its `error`. Refusals of a link, and `4
 | `subscription_owned` | `409`, from verifying a subscription | Another account of the app has this subscription. | Tell the user to sign in with the account that bought it. Do not retry. |
 | `invalid_clip` | `422` | `start_seconds` or `end_seconds` lie outside the video or file, or the part is shorter than 1 second; see [Only a part](#-only-a-part-of-a-video-or-file). | Let the user choose the part again, within the length. |
 | `variant_unavailable` | `404`, from a MIDI download | The job has no such variant: a piano version that was the same as a harder one, had no notes, or could not be made, or any version of a job from before them. `variants` in the status lists those it has. | Offer only the job's `variants`. |
+| `lyrics_unavailable` | `404`, from lyrics | The job has no [lyrics](#-lyrics): an upload, or a video without usable captions. | Show no lyrics; let the user type them. |
 | `sheet_music_failed` | `422` or `413`, from sheet music | The file is not MIDI, has no notes, or exceeds the limits; see [Sheet music](#-sheet-music). | Show the message; keep the falling notes. |
 | `sheet_music_busy`, `sheet_music_limit` | `429` with `Retry-After`, from sheet music | This user's sheet music is already being made, or they made many lately; see [Sheet music](#-sheet-music). | Retry after `Retry-After`; keep the falling notes meanwhile. |
 | `arrangement_unavailable` | `409`, or `503` | Ensemble transcriptions are off on this server (`409`), or live workers exist, none takes them, and outsourcing is off (`503`). | Hide or disable the ensemble option; on `503`, retry later. |

@@ -73,9 +73,9 @@ class JobStorage(Protocol):
     def save_result(self, job_id: str, path: Path) -> str:
         """Keep the MIDI result and return its reference for the job."""
 
-    def save_variant(self, job_id: str, path: Path) -> None:
-        """Keep a piano level of the result (app.variants), under its name,
-        beside the result: whole or not at all."""
+    def save_variant(self, job_id: str, path: Path, content_type: str = "audio/midi") -> None:
+        """Keep a piano level of the result (app.variants), or its lyrics
+        (app.lyrics), under its name, beside the result: whole or not at all."""
 
     def discard_inputs(self, job_id: str, folder: Path) -> None:
         """Delete everything of the job but the result, after its last attempt."""
@@ -108,7 +108,7 @@ class LocalJobStorage:
     def save_result(self, job_id: str, path: Path) -> str:
         return str(path)
 
-    def save_variant(self, job_id: str, path: Path) -> None:
+    def save_variant(self, job_id: str, path: Path, content_type: str = "audio/midi") -> None:
         folder = job_dir(job_id)
         target = folder / path.name
         if path.resolve() == target.resolve():
@@ -262,11 +262,11 @@ class S3JobStorage:
             raise StorageUnavailable(f"Could not store the MIDI result ({type(error).__name__})") from error
         return f"{self.reference}{key}"
 
-    def save_variant(self, job_id: str, path: Path) -> None:
+    def save_variant(self, job_id: str, path: Path, content_type: str = "audio/midi") -> None:
         # An upload replaces the object whole, or not at all.
         try:
             self.client.upload_file(
-                str(path), self.bucket, self.key(job_id, path.name), ExtraArgs={"ContentType": "audio/midi"}
+                str(path), self.bucket, self.key(job_id, path.name), ExtraArgs={"ContentType": content_type}
             )
         except Exception as error:
             raise StorageUnavailable(f"Could not store {path.name} ({type(error).__name__})") from error

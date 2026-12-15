@@ -196,6 +196,29 @@ def failure(site: str, error: subprocess.CalledProcessError | subprocess.Timeout
     return SourceError(public_message(error))
 
 
+def recovering(site: str) -> bool:
+    """Whether site has just refused this server and is being probed again:
+    a download then asks for nothing more than the audio, such as captions."""
+    return bool(redis.exists(_key(site, RECOVERING)))
+
+
+def caption_failure(site: str, stderr: str | None) -> bool:
+    """After a download that went on without its captions (yt-dlp's warning
+    "Unable to download video subtitles"): whether they failed. A rate limit
+    or bot check there opens the site's breaker, as a download's would; the
+    captions are never asked for again."""
+    failed = [line for line in (stderr or "").splitlines() if "Unable to download video subtitles" in line]
+    if not failed:
+        return False
+    text = "\n".join(failed)
+    limited_here = LIMITED_BY_SITE.get(site)
+    if LIMITED_ANYWHERE.search(text) or (limited_here and limited_here.search(text)):
+        open_breaker(site, LIMITED, yt_dlp_reason(text) or "rate limited")
+    else:
+        logger.info("%s: captions not downloaded (%s)", site, (yt_dlp_reason(text) or "unknown reason")[:200])
+    return True
+
+
 def _timed_out(site: str) -> SourceTimedOut:
     key = _key(site, TIMEOUTS_SEEN)
     count = redis.incr(key)

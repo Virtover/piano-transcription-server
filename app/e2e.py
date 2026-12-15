@@ -17,7 +17,9 @@ titled "e2e check". Every job must also have its piano levels
 notes only on the result's own ticks and the result's tempo map. And the
 sheet music of every variant, made as GET /transcriptions/{id}/sheet-music
 makes it from the stored file, in both formats: the same notes as the file.
-See docs/testing.md.
+An upload has no captions, so its job must have no lyrics (app.lyrics); lyrics
+from a video link's captions are checked by unit tests and a link job on a
+dev hub. See docs/testing.md.
 """
 
 import io
@@ -30,7 +32,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from app import clips, job_storage, variants
+from app import clips, job_storage, lyrics, variants
 from app.admin.common import AdminError
 from app.outsource import routing
 from app.worker import tasks
@@ -258,6 +260,8 @@ def finish(result: Result, part, length: float, deadline: float, backend: str = 
         result.problems.append(f"the MIDI could not be read: {type(error).__name__}: {error}")
         return
     check(result, part, length, notes)
+    if job.get(lyrics.STORED_FIELD) or job.get(lyrics.JOB_FIELD):
+        result.problems.append("an upload's job has lyrics or a caption track")
     # The levels the result gives, piano and ensemble jobs alike, made here
     # as a worker makes them.
     wanted = [level for level, _ in variants.distinct_levels(data)]

@@ -13,7 +13,7 @@ from dramatiq.brokers.redis import RedisBroker
 from redis import Redis
 from redis.exceptions import WatchError
 
-from app import clips, cluster, error_report, job_limits, variants
+from app import clips, cluster, error_report, job_limits, lyrics, variants
 from app.job_storage import WORK_FOLDER, bucket, delete_job_files, job_dir, stored_result, storage, uses_bucket
 from app.job_storage import workspace_job_id
 from app.config import settings
@@ -224,11 +224,12 @@ class JobLease:
 
 
 def complete_job(job_id: str, result: Path, reference: str | None = None, token: str | None = None,
-                 stored_variants: str | None = None) -> bool:
+                 stored_variants: str | None = None, has_lyrics: bool = False) -> bool:
     """Mark the job completed with its MIDI file, checked at result, and
     stored where reference says (by default, at result itself). With the
     attempt's token, only while that attempt owns the job. stored_variants,
-    for an ensemble job, is its variants field (app.variants.stored_field)."""
+    for an ensemble job, is its variants field (app.variants.stored_field);
+    has_lyrics, that its lyrics are stored beside the result."""
     key = job_key(job_id)
 
     while True:
@@ -252,6 +253,8 @@ def complete_job(job_id: str, result: Path, reference: str | None = None, token:
                 }
                 if stored_variants is not None:
                     mapping["variants"] = stored_variants
+                if has_lyrics:
+                    mapping[lyrics.STORED_FIELD] = "1"
                 pipe.hset(key, mapping=mapping)
                 pipe.expire(key, job_ttl())
                 pipe.execute()
@@ -686,6 +689,7 @@ class JobContext:
         token: str | None = None,
         model_done: Callable[[], None] | None = None,
         clip: clips.Clip | None = None,
+        captions: lyrics.CaptionTrack | None = None,
     ):
         self.job_id = job_id
         self.output_dir = output_dir
@@ -697,6 +701,8 @@ class JobContext:
         self.ensemble = ensemble
         # The part of the audio the job transcribes; max_seconds is its length.
         self.clip = clip
+        # The caption track the download writes for the job's lyrics, or None.
+        self.captions = captions
         # This attempt's token: it stops once another attempt owns the job.
         self.token = token
         # Called once the job's model step has ended: it gives back the
@@ -1012,7 +1018,8 @@ def run_job(
         except ValueError:
             max_seconds = None
         context = JobContext(job_id, output_dir, floor, max_seconds, is_ensemble(stored), lease.token,
-                             place.release if place is not None else None, clips.stored_clip(stored))
+                             place.release if place is not None else None, clips.stored_clip(stored),
+                             job_captions(stored))
 
         midi_path = transcribe(context)
 
@@ -1029,8 +1036,9 @@ def run_job(
         # completed with its raw result, and they follow (levels_later).
         levels_later = made is None
         stored_variants = variants.stored_field(store_levels(job_id, output_dir, made or []))
+        has_lyrics = store_lyrics(job_id, output_dir) if context.captions is not None else False
         reference = storage().save_result(job_id, midi_path)
-        if not complete_job(job_id, midi_path, reference, lease.token, stored_variants):
+        if not complete_job(job_id, midi_path, reference, lease.token, stored_variants, has_lyrics):
             if superseded(job_id, lease.token):
                 # Another attempt owns the job; it writes its own result.
                 requeued = True
@@ -1117,6 +1125,29 @@ def store_levels(job_id: str, folder: Path, levels: list[str]) -> list[str]:
         except Exception as error:
             logger.warning("Job %s: piano level %s not stored (%s)", job_id, level, error)
     return kept
+
+
+def job_captions(job: dict[str, str]) -> lyrics.CaptionTrack | None:
+    """The caption track a video link's job takes its lyrics from, as the API
+    chose it; None for an upload, without one, or with WORKER_LYRICS off."""
+    if not settings.worker.lyrics or not job.get("source_url"):
+        return None
+    return lyrics.CaptionTrack.parse(job.get(lyrics.JOB_FIELD))
+
+
+def store_lyrics(job_id: str, folder: Path) -> bool:
+    """Keep the lyrics the download made in folder beside the job's result;
+    whether they are kept. Lyrics that cannot be stored are left out, never
+    the job."""
+    path = folder / variants.LYRICS_FILE_NAME
+    if not path.is_file():
+        return False
+    try:
+        storage().save_variant(job_id, path, content_type="application/json")
+        return True
+    except Exception as error:
+        logger.warning("Job %s: lyrics not stored (%s)", job_id, error)
+        return False
 
 
 # Levels for results of RunPod endpoints that return none, made by this
@@ -1524,6 +1555,7 @@ def run_local_job(job_id: str, source_url: str | None, upload_title: str | None)
             cancellation_callback=context.is_cancelled,
             max_seconds=context.max_seconds,
             clip=context.clip,
+            captions=context.captions,
             ensemble=context.ensemble,
             model_done_callback=context.model_done,
         )
@@ -1582,6 +1614,7 @@ def transcribe_remote_job(
                 upload_title=upload_title,
                 max_seconds=context.max_seconds,
                 clip=context.clip,
+                captions=context.captions,
                 ensemble=context.ensemble,
             )
         finally:

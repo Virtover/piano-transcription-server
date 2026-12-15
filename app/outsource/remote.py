@@ -13,6 +13,7 @@ from typing import Any
 
 from app import variants
 from app.clips import Clip
+from app.lyrics import CaptionTrack
 from app.config import settings
 from app.outsource.capacity import record_jobs_per_worker
 from app.outsource.provider import RemoteFailed, RemoteProvider, get_provider
@@ -138,8 +139,10 @@ def transcribe_remotely(
     max_seconds: float | None = None,
     ensemble: bool = False,
     clip: Clip | None = None,
+    captions: CaptionTrack | None = None,
 ) -> Path:
-    """Fetch and convert audio, transcribe it remotely, and write the MIDI.
+    """Fetch and convert audio (with captions, also the job's lyrics, here
+    where yt-dlp runs), transcribe it remotely, and write the MIDI.
     With ensemble, the endpoint transcribes every instrument instead.
 
     Provider and storage problems raise RemoteFailed, which the job lifecycle
@@ -157,6 +160,7 @@ def transcribe_remotely(
         max_seconds=max_seconds,
         # Cut here: the endpoint receives only the clip's audio.
         clip=clip,
+        captions=captions,
     )
     context.progress(0.07)
     flac = convert_to_flac(audio.path, output_dir, context.is_cancelled)

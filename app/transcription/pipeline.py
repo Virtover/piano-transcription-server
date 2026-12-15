@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Callable
 
 from app.clips import Clip
+from app.lyrics import CaptionTrack
 
 from app.transcription.audio import (  # noqa: F401  (re-exported)
     AUDIO_FILE_SUFFIXES,
@@ -34,12 +35,14 @@ def transcribe_source(
     ensemble: bool = False,
     model_done_callback: Callable[[], None] | None = None,
     clip: Clip | None = None,
+    captions: CaptionTrack | None = None,
 ) -> Path:
     """Transcribe source_url, or upload_path when it is given, at most about
     max_seconds of it: the duration the job was charged for. With clip,
     only that part of it, max_seconds long. With ensemble, transcribe
     every instrument (dettato) instead of the piano (Transkun).
-    model_done_callback is called once the model step has ended."""
+    model_done_callback is called once the model step has ended. With
+    captions, a source_url's download also makes the job's lyrics."""
     from app.transcription.piano_transcription import transcribe_piano
 
     try:
@@ -53,6 +56,7 @@ def transcribe_source(
             cancellation_callback=cancellation_callback,
             max_seconds=max_seconds,
             clip=clip,
+            captions=captions,
         )
 
         midi_path = output_dir / "transcription.mid"
