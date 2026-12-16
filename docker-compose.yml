@@ -35,6 +35,15 @@ x-unprivileged: &unprivileged
   security_opt:
     - no-new-privileges:true
 
+# The data services' images start as root only to give their files to their
+# own user and switch to it; they keep root's powers for exactly that, and
+# the server itself runs with none.
+x-switches-user: &switches-user
+  cap_drop: [ALL]
+  cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+  security_opt:
+    - no-new-privileges:true
+
 services:
 
   # Gives /data and billing-data to the services' non-root user, then exits.
@@ -294,10 +303,7 @@ services:
       - redis_data:/data
       - ./redis:/redis:ro
       - ./secrets/redis:/run/secrets/redis:ro
-    # Its entrypoint starts as root and switches to the redis user; nothing
-    # may gain privileges after that.
-    security_opt:
-      - no-new-privileges:true
+    <<: *switches-user
     restart: unless-stopped
     logging: *logging
 
@@ -307,6 +313,10 @@ services:
       POSTGRES_DB: billing
       POSTGRES_USER: billing
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      # Only when a new database is created: a page the disk damaged is then
+      # an error, in a backup at the latest, instead of wrong data. See "Data
+      # checksums" in docs/configuration.md for an older database.
+      POSTGRES_INITDB_ARGS: --data-checksums
     secrets:
       - postgres_password
     healthcheck:
@@ -320,9 +330,7 @@ services:
       # it does not move the data; see "Moving the billing database" in
       # docs/configuration.md.
       - ${POSTGRES_DATA_LOCATION:-./billing-data/postgres}:/var/lib/postgresql/data
-    # As for Redis: root only until it switches to the postgres user.
-    security_opt:
-      - no-new-privileges:true
+    <<: *switches-user
     restart: unless-stopped
     logging: *logging
 

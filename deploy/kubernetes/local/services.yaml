@@ -110,6 +110,8 @@ spec:
                 secretKeyRef:
                   name: piano-postgres
                   key: password
+            - name: POSTGRES_INITDB_ARGS
+              value: --data-checksums
             - name: PGDATA
               value: /var/lib/postgresql/data/pgdata
           ports:
@@ -121,6 +123,9 @@ spec:
           # As in Compose: root only until it switches to the postgres user.
           securityContext:
             allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+              add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data

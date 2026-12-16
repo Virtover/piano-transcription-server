@@ -2,6 +2,7 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 
 from app import config
 
@@ -152,6 +153,19 @@ def test_services_have_no_capabilities(service):
 
     assert service["cap_drop"] == ["ALL"]
     assert "cap_add" not in service
+
+
+@pytest.mark.parametrize("service", ["redis", "postgres", "storage"])
+def test_data_services_keep_only_the_capabilities_to_switch_user(service):
+    hub = yaml.safe_load((ROOT / "docker-compose.hub.yml").read_text(encoding="utf-8"))["services"]
+    service = hub[service] if service == "storage" else compose_services()[service]
+
+    assert service["cap_drop"] == ["ALL"]
+    assert sorted(service["cap_add"]) == ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"]
+
+
+def test_a_new_database_has_data_checksums():
+    assert "--data-checksums" in compose_services()["postgres"]["environment"]["POSTGRES_INITDB_ARGS"]
 
 
 def test_prepare_keeps_only_the_capabilities_to_change_owners():

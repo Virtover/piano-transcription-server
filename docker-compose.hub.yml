@@ -50,6 +50,10 @@ services:
     volumes:
       - storage_data:/data
       - ./secrets/storage/s3.json:/etc/seaweedfs/s3.json:ro
+    # As x-switches-user in docker-compose.yml: root only until it switches to
+    # the seaweed user.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
@@ -67,6 +71,7 @@ services:
       - "127.0.0.1:5000:5000"
     volumes:
       - registry_data:/var/lib/registry
+    cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped

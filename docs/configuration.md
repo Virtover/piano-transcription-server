@@ -769,6 +769,22 @@ matters; the reliability does.
 Another path on the host also works, and so does any volume declared in
 `docker-compose.yml`.
 
+### Data checksums
+
+A new database keeps a checksum of every page, so a page the disk damaged is an error instead of wrong data, and the next backup, which reads every table, fails and is reported. A database created before this was the default has none. `SHOW data_checksums` says which:
+
+```shell
+docker compose exec -T postgres psql -U billing -d billing -Atc "SHOW data_checksums"
+```
+
+Turn them on once, with the server stopped; a billing database takes seconds. If it is interrupted, run it again: they count as on only once every page has one.
+
+```shell
+python scripts/server.py stop 5m
+docker compose run --rm --no-deps --user postgres --entrypoint pg_checksums postgres --enable --progress -D /var/lib/postgresql/data
+python scripts/server.py start
+```
+
 ### Moving the billing database
 
 Changing `POSTGRES_DATA_LOCATION` does not move the data: PostgreSQL starts
