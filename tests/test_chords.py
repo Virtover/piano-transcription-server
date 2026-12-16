@@ -355,7 +355,7 @@ def test_lines_follow_the_lyrics_in_bars():
     # Without lyrics, the chart has no lines of its own; the score is the same either way.
     plain = sheet_music.generate(data).chart
     assert "lines" not in plain and "line_lyrics" not in plain
-    assert plain["changes"] == chart["changes"] and plain["sections"] == chart["sections"]
+    assert plain["changes"] == chart["changes"]
 
 
 def test_lines_follow_the_lyrics_without_bars():
@@ -465,6 +465,48 @@ def test_lyrics_that_never_come_back_leave_the_sections_to_the_chords():
     lines = [(bar_seconds(score, bar), bar_seconds(score, bar + 2), f"word{bar} other{bar} more{bar}")
              for bar in range(0, 72, 2)]
     assert sheet_music.generate(data, lyrics=lines).chart["sections"] == score.chart["sections"]
+
+
+def spans(chart) -> list[tuple]:
+    return [(s["name"], s["start"], s["end"]) for s in chart["sections"]]
+
+
+def test_a_clip_whose_words_never_come_back_names_its_sung_parts():
+    data = songs.midi([chord for bar in ("G", "A", "D", "Bm") * 8 for chord in [bar] * 4])
+    score = sheet_music.generate(data)
+
+    def line(bar: int, text: str) -> tuple[float, float, str]:
+        return bar_seconds(score, bar), bar_seconds(score, bar + 2), text
+
+    verse = [line(bar, f"new{bar} words{bar} every{bar} time{bar}") for bar in range(8, 16, 2)]
+    # Lines in a row that open alike are the chorus, whatever the chords repeat.
+    chorus = [line(bar, f"sing along number{bar}") for bar in range(16, 24, 2)]
+    assert spans(sheet_music.generate(data, lyrics=verse + chorus).chart) == [
+        ("intro", 0, 8), ("verse", 8, 16), ("chorus", 16, 24), ("outro", 24, 32)]
+    # Without them, the chords name the parts, but what is sung is never an intro, outro, or interlude, and what is
+    # not sung never a verse.
+    chart = sheet_music.generate(data, lyrics=verse).chart
+    assert spans(chart)[0][0] == "intro"
+    for name, start, end in spans(chart):
+        if name in ("intro", "outro", "interlude"):
+            assert end <= 8 + 1 or start >= 16 - 1
+        else:
+            assert start >= 8 - 1 and end <= 16 + 1
+    assert [s["start"] for s in chart["sections"][1:]] == [s["end"] for s in chart["sections"][:-1]]
+    assert chart["sections"][-1]["end"] == len(score.measures)
+
+
+def test_a_walking_bass_under_one_chord_is_one_chord():
+    notes = []
+    for bar in range(8):
+        for pitch in ((58, 61, 65) if bar % 2 == 0 else (56, 60, 63)):
+            notes.append((bar * 4, bar * 4 + 4, pitch))
+        root = 46 if bar % 2 == 0 else 44
+        for beat, step in enumerate((0, -2, 2, 0)):
+            notes.append((bar * 4 + beat, bar * 4 + beat + 1, root + step))
+    chart = chart_of(midi_bytes(notes, [(0, mido.MetaMessage("set_tempo", tempo=500_000))]))
+    assert len(chart["changes"]) <= 9
+    assert [chord_at(chart, bar * 16)[:2] for bar in range(8)] == ["Bb", "Ab"] * 4
 
 
 def test_many_lyric_lines_make_sections_in_bounded_time():

@@ -29,7 +29,9 @@ Sections: with lyrics, where words are sung and which words come back
 (_lyric_sections): sections start with sung lines, the words that return
 are the chorus, new words a verse, and after the second chorus a vamp or
 new words on new chords the bridge; bars without words are the intro,
-outro, or an interlude. Without lyrics, or when no words come back, bars
+outro, or an interlude. When no words come back, lines in a row that open
+alike are the chorus (_refrain_sections), else the chords' sections are
+cut and named by where words are sung (_name_sung). Without lyrics, bars
 are grouped in phrases of PHRASE_BARS, phrases with mostly the same chords
 are the same group, and runs of groups that repeat become one section.
 Names (intro, verse, chorus, bridge, ...) are guesses from where and how
@@ -75,10 +77,17 @@ DIATONIC = 0.12
 CHANGE_BAR = 0.5
 CHANGE_HALF = 1.0
 CHANGE_BEAT = 2.0
-# The most a change costs where a new bass is struck: a chord of one beat (D . . F#m7) is struck, with its bass.
-CHANGE_BASS = 0.6
-# The share of that cost a change of quality on the same root pays (Csus4 C, D Dmaj7).
-SAME_ROOT_CHANGE = 0.5
+# The most a change costs where a new bass is struck. Cheap on a bar's last beat, where a chord of one beat leads
+# into the next bar (D . . F#m7); dearer elsewhere, where a walking bass wrote more chords than the sheets have, and
+# more of them wrong (scripts/chord_eval.py).
+CHANGE_BASS = 1.2
+CHANGE_BASS_LEAD = 0.6
+# The least a change costs on a beat where nothing sounds: more than one on the bar's middle, where the next chord may
+# be struck.
+CHANGE_SILENT = 1.1
+# The share of a change's full cost (a new bass takes nothing off it) that another quality on the same root pays
+# (Csus4 C, D Dmaj7): a melody over a held chord is not a new chord.
+SAME_ROOT_CHANGE = 0.75
 # The most beats a chart is made of: 3,000 bars of eight beats. An odd meter can make many more (255/16), and the
 # decoding's work grows with them: past this, the sheet music comes without a chart.
 MAX_BEATS = 24_000
@@ -135,6 +144,9 @@ SAME_OWN = 0.3
 SAME_LINE = 0.8
 # At most this many lines are compared, each with each: past it, the chords alone decide.
 MAX_UNITS = 400
+# This many sung lines in a row that open with the same REFRAIN_WORDS words are a chorus.
+REFRAIN_LINES = 3
+REFRAIN_WORDS = 2
 WORD = re.compile(r"\w+")
 MAX_LYRIC_CHARS = 400
 # The most lyric lines a chart's lines follow (app.lyrics keeps no more).
@@ -308,12 +320,19 @@ def _decode(weights, basses, beats, states, moves=None) -> list[int | None]:
         if t:
             best = max(range(none + 1), key=score.__getitem__)
             best_index[t] = best
-            change = min(beats[t][2], CHANGE_BASS) if moves is not None and moves[t] else beats[t][2]
+            change = beats[t][2]
+            if moves is not None and moves[t]:
+                leads = t + 1 < len(beats) and beats[t + 1][2] == CHANGE_BAR
+                change = min(change, CHANGE_BASS_LEAD if leads else CHANGE_BASS)
+            if energy <= 0:
+                # Nothing is struck in a silence: the change belongs to the beat that sounds again.
+                change = max(change, CHANGE_SILENT)
             leave = score[best] - change
             # Another quality on the same root (Csus4 C) is less of a change than another chord.
             roots = [max(range(r * qualities, (r + 1) * qualities), key=score.__getitem__) for r in range(12)]
             root_best[t] = roots
-            turn = change * SAME_ROOT_CHANGE
+            # A walking bass under one chord is no new chord: the bass's discount is for a change of root only.
+            turn = beats[t][2] * SAME_ROOT_CHANGE
             came = bytearray(none + 1)
             for s in range(none + 1):
                 if leave > score[s]:
@@ -674,19 +693,26 @@ def _fold(sections: list[dict]) -> list[dict]:
             previous["times"] = previous.get("times", 1) + 1
         else:
             folded.append({k: v for k, v in section.items() if k not in ("repeat_of", "number")})
+    return _number(folded)
+
+
+def _number(sections: list[dict]) -> list[dict]:
+    """Sections numbered by name (one that comes once is not), each with repeat_of, the first of its group."""
+    for section in sections:
+        section.pop("repeat_of", None)
     counts: dict[str, int] = {}
-    for section in folded:
+    for section in sections:
         counts[section["name"]] = counts.get(section["name"], 0) + 1
     numbers: dict[str, int] = {}
     first: dict[int, int] = {}
-    for index, section in enumerate(folded):
+    for index, section in enumerate(sections):
         numbers[section["name"]] = numbers.get(section["name"], 0) + 1
         section["number"] = numbers[section["name"]] if counts[section["name"]] > 1 else 0
         if section["group"] in first:
             section["repeat_of"] = first[section["group"]]
         else:
             first[section["group"]] = index
-    return folded
+    return sections
 
 
 def _silent(line: list) -> bool:
@@ -808,17 +834,11 @@ def _period(ids: list) -> int:
     return len(ids)
 
 
-def _lyric_sections(labels: list[tuple], words: list[dict[str, float]], line_starts: set[int]) -> list[dict] | None:
-    """Sections from where words are sung and which words come back, as a chord sheet's sections start with a
-    sung line. Bars with words, between instrumental gaps of GAP_BARS or more, are sung blocks, cut at the bars
-    lyric lines start (within MIN_LINE_BARS, one). A line whose words come back after other words or an instrumental gap is the chorus; after the second chorus, words repeated
-    back to back only (a vamp), or new words on chords no verse had, are the bridge; other new words are a verse. Lines of one kind side by side are a section, cut in the repeats they are made of (chorus
-    sung twice). Bars without words are the intro, outro, or an interlude. None when no words come back: the
-    chords alone decide then. Bounded by MAX_UNITS lines; quadratic in them."""
-    bars = len(labels)
+def _sung_blocks(words: list[dict[str, float]]) -> list[list]:
+    """Runs of sung and of instrumental bars as [start, end, sung]: gaps shorter than GAP_BARS are inside a sung
+    run, and a run of fewer than MIN_SUNG_WORDS words (a caption's "[Music]" heard as a word) is not sung."""
+    bars = len(words)
     count = [sum(bar.values()) for bar in words]
-    # Blocks: runs of sung bars, gaps shorter than GAP_BARS inside them; a run of fewer than MIN_SUNG_WORDS words
-    # (a caption's "[Music]" heard as a word) is not sung.
     merged: list[list] = []      # [start, end, sung]
     is_sung = [c > 0 for c in count]
     for _ in range(2):
@@ -840,6 +860,139 @@ def _lyric_sections(labels: list[tuple], words: list[dict[str, float]], line_sta
         for start, end, block_sung in merged:
             if block_sung and sum(count[start:end]) >= MIN_SUNG_WORDS:
                 is_sung[start:end] = [True] * (end - start)
+    return merged
+
+
+def _refrains(measures, lyrics, seconds_at) -> list[tuple[int, int]]:
+    """The bars (start, end) of each run of REFRAIN_LINES or more lines that open with the same words, as a chorus
+    does whose lines differ only in how they end."""
+    times = [measure.seconds for measure in measures]
+    end = seconds_at(measures[-1].start + measures[-1].length)
+    lines = []
+    for item in lyrics[:MAX_LYRIC_LINES]:
+        line = _line(item)
+        words = _words(line[2]) if line is not None and 0 <= line[0] < end else []
+        if words:
+            lines.append((line[0], line[1], tuple(words[:REFRAIN_WORDS])))
+    lines.sort()
+    found = []
+    i = 0
+    while i < len(lines):
+        j = i + 1
+        while j < len(lines) and lines[j][2] == lines[i][2]:
+            j += 1
+        if j - i >= REFRAIN_LINES and len(lines[i][2]) == REFRAIN_WORDS:
+            start = _nearest(times, lines[i][0])
+            stop = _nearest(times + [end], min(max(lines[j - 1][1], lines[j - 1][0]), end))
+            found.append((start, max(start + 1, stop)))
+        i = j
+    return found
+
+
+def _refrain_sections(words: list[dict[str, float]], refrains: list[tuple[int, int]]) -> list[dict] | None:
+    """Sections where no words come back but lines open alike (_refrains): those are the chorus, other sung parts
+    verses, and bars without words the intro, outro, or an interlude. None without a refrain of a section's
+    length."""
+    refrains = [(start, end) for start, end in refrains if end - start >= MIN_SECTION_BARS]
+    if not refrains:
+        return None
+    parts: list[list] = []      # [start, end, name]
+    blocks = _sung_blocks(words)
+    first_sung = next((start for start, _, sung in blocks if sung), len(words))
+    for start, end, sung in blocks:
+        if not sung:
+            parts.append([start, end, "intro" if start < first_sung else "outro" if end == len(words) else "interlude"])
+            continue
+        cuts = sorted({start, end, *(bar for refrain in refrains for bar in refrain if start < bar < end)})
+        pieces: list[list] = []
+        for a, b in zip(cuts, cuts[1:]):
+            name = "chorus" if any(r_start <= a and b <= r_end for r_start, r_end in refrains) else "verse"
+            # A bar or two of other words at a chorus's edge belong to what is beside them.
+            if pieces and (pieces[-1][2] == name or b - a < MIN_SECTION_BARS):
+                pieces[-1][1] = b
+            elif pieces and pieces[-1][1] - pieces[-1][0] < MIN_SECTION_BARS:
+                pieces[-1][1:] = [b, name]
+            else:
+                pieces.append([a, b, name])
+        parts.extend(pieces)
+    return _number([{"name": name, "group": group, "start": start, "end": end}
+                    for group, (start, end, name) in enumerate(parts)])
+
+
+def _name_sung(sections: list[dict], words: list[dict[str, float]]) -> list[dict]:
+    """The chords' own sections (_sections), where the lyrics are known but none come back (a short clip, a song
+    of verses): no sung part is an intro, outro, or interlude, and no other section is without words. A section is
+    cut where the singing starts or stops; its sung part keeps its name, or is a verse, and its instrumental one is
+    the intro, outro, or an interlude."""
+    blocks = _sung_blocks(words)
+    if not any(sung for _, _, sung in blocks):
+        return sections
+    first_sung = next(start for start, _, sung in blocks if sung)
+    parts: list[dict] = []
+    groups = max((section["group"] for section in sections), default=-1) + 1
+    for section in sections:
+        pieces = [[max(start, section["start"]), min(end, section["end"]), sung] for start, end, sung in blocks
+                  if start < section["end"] and end > section["start"]]
+        # A bar or so on the other side of the cut is a pickup or a held last word, no part of its own.
+        joined: list[list] = []
+        for piece in pieces:
+            if joined and (piece[2] == joined[-1][2] or piece[1] - piece[0] < MIN_LINE_BARS):
+                joined[-1][1] = piece[1]
+            elif joined and joined[-1][1] - joined[-1][0] < MIN_LINE_BARS:
+                joined[-1][1:] = piece[1:]
+            else:
+                joined.append(piece)
+        for start, end, sung in joined:
+            name = section["name"]
+            if not sung:
+                # Everything before the first words is the intro.
+                name = "intro" if start < first_sung else "outro" if end == len(words) else "interlude"
+            elif name in ("intro", "outro", "interlude"):
+                name = "verse"
+            if len(joined) == 1 and name == section["name"]:
+                parts.append(section)
+            else:
+                parts.append({"name": name, "group": groups, "start": start, "end": end})
+                groups += 1
+    # Within one run of singing, a phrase the chords call a bridge between two choruses is the chorus's own, and a
+    # sung part too short for a section is the end of the one before it.
+    run_at = {start: number for number, (start, _, sung) in enumerate(blocks) if sung}
+    run_starts = [start for start, _, _ in blocks]
+
+    def run(part: dict) -> int | None:
+        return run_at.get(run_starts[bisect.bisect_right(run_starts, part["start"]) - 1])
+
+    merged: list[dict] = []
+    for i, part in enumerate(parts):
+        previous = merged[-1] if merged else None
+        together = previous is not None and run(part) is not None and run(part) == run(previous)
+        length = part["end"] - part["start"]
+        inner_bridge = (together and part["name"] == "bridge" and length <= PHRASE_BARS and previous["name"] == "chorus"
+                        and i + 1 < len(parts) and parts[i + 1]["name"] == "chorus" and run(parts[i + 1]) == run(part))
+        if inner_bridge or (together and length < MIN_SECTION_BARS and "times" not in previous
+                            and part["name"] == "verse"):
+            # No longer the same as the part it repeated.
+            previous["end"], previous["group"] = part["end"], groups
+            groups += 1
+            previous.pop("times", None)
+            continue
+        if (previous is not None and previous["name"] == part["name"] and previous["group"] != part["group"]
+                and "times" not in previous and "times" not in part):
+            previous["end"] = part["end"]
+        else:
+            merged.append(dict(part))
+    return _number(merged)
+
+
+def _lyric_sections(labels: list[tuple], words: list[dict[str, float]], line_starts: set[int]) -> list[dict] | None:
+    """Sections from where words are sung and which words come back, as a chord sheet's sections start with a
+    sung line. Bars with words, between instrumental gaps of GAP_BARS or more, are sung blocks, cut at the bars
+    lyric lines start (within MIN_LINE_BARS, one). A line whose words come back after other words or an instrumental gap is the chorus; after the second chorus, words repeated
+    back to back only (a vamp), or new words on chords no verse had, are the bridge; other new words are a verse. Lines of one kind side by side are a section, cut in the repeats they are made of (chorus
+    sung twice). Bars without words are the intro, outro, or an interlude. None when no words come back: the
+    chords alone decide then. Bounded by MAX_UNITS lines; quadratic in them."""
+    bars = len(labels)
+    merged = _sung_blocks(words)
     # Units: sung blocks cut at their lines, instrumental ones in phrases.
     units: list[list] = []       # [start, end, sung, block]
     for number, (start, end, sung) in enumerate(merged):
@@ -1073,7 +1226,13 @@ def chart(notes, onsets: list[int], step: float, measures, tempos, ticks_per_bea
 
     labels = _bar_labels(path, beats, measures, states)
     sung = _bar_words(measures, lyrics, seconds_at) if lyrics and metered and measures else None
-    sections = (_lyric_sections(labels, *sung) if sung is not None else None) or _sections(labels, metered)
+    sections = _lyric_sections(labels, *sung) if sung is not None else None
+    if not sections:
+        sections = _refrain_sections(sung[0], _refrains(measures, lyrics, seconds_at)) if sung is not None else None
+    if not sections:
+        sections = _sections(labels, metered)
+        if sung is not None:
+            sections = _name_sung(sections, sung[0])
     measure_starts = [m.start for m in measures]
     # A section whose own key is clearly another: its chords are spelled in it.
     spellings: list[tuple[int, int, Spelling]] = []
