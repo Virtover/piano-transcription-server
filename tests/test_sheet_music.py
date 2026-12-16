@@ -1,5 +1,8 @@
+import base64
 import gzip
+import hashlib
 import io
+import json
 import random
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
@@ -456,3 +459,100 @@ def test_a_jobs_chart_lines_follow_its_lyrics(api_context, monkeypatch):
 
     # The file sent to POST /api/sheet-music has no lyrics.
     assert "lines" not in client.post("/api/sheet-music", content=data).json()["chart"]
+
+
+def json_body(data: bytes, lyrics=None) -> dict:
+    return {"midi": base64.b64encode(data).decode(), **({"lyrics": lyrics} if lyrics is not None else {})}
+
+
+def test_a_chart_made_again_follows_the_lyrics_sent(api_context):
+    """A song kept by the app, whose job is long gone, gets the same chart the job's own request gives."""
+    from app import variants
+    from tests import chord_songs
+
+    client, settings, _ = api_context
+    beats, _ = chord_songs.song_beats(chord_songs.GLEBOKO_TAK, chord_songs.GLEBOKO_TAK_FORM)
+    data = chord_songs.midi(beats[:64])
+    lines = [(6.9, 9.0, "a"), (None, None, "?"), (13.8, 16.0, "b")]
+    job_id = stored_job(settings, files={"raw": data, "full": data}, lyrics="1")
+    (Path(settings.service.data_dir) / "jobs" / job_id / variants.LYRICS_FILE_NAME).write_text(
+        json.dumps({"lines": [{"start": s, "end": e, "text": t} for s, e, t in lines]}))
+    of_job = client.get(f"/api/transcriptions/{job_id}/sheet-music").json()
+
+    sent = client.post("/api/sheet-music", json=json_body(data, lines))
+    assert sent.status_code == 200
+    assert sent.json()["chart"] == of_job["chart"] and sent.json()["events"] == of_job["events"]
+    assert [words for words in sent.json()["chart"]["line_lyrics"] if words] == [[0], [2]]
+    # Without lyrics it is what the raw file gives.
+    raw = client.post("/api/sheet-music", content=data).json()
+    for lyrics in (None, []):
+        assert client.post("/api/sheet-music", json=json_body(data, lyrics)).json() == raw
+    assert client.post("/api/sheet-music?format=musicxml", json=json_body(data, lines)).status_code == 200
+
+
+@pytest.mark.parametrize("body", [
+    b"", b"{", b"[]", b"7", b"null", b"{}", b'{"midi": 5}', b'{"midi": "%%%"}', b'{"midi": "\xff"}', pytest.param(b"[" * 200_000, id="deep"),
+    b'{"midi": "", "lyrics": 1}', b'{"midi": "", "lyrics": [1]}', b'{"midi": "", "lyrics": [[1, 2]]}',
+    b'{"midi": "", "lyrics": {"a": 1}}', b'{"midi": "TVRoZA=="}',
+])
+def test_a_json_body_that_is_not_as_documented_is_refused(api_context, body):
+    client, _, _ = api_context
+    response = client.post("/api/sheet-music", content=body, headers={"Content-Type": "application/json"})
+    assert response.status_code == 422
+    assert response.json()["detail"]["error_code"] == "sheet_music_failed"
+
+
+def test_a_json_body_is_bounded_and_its_odd_lines_only_left_out(api_context):
+    client, settings, _ = api_context
+    data = midi_bytes([(i, i + 1, 60 + i % 12) for i in range(64)])
+    headers = {"Content-Type": "application/json; charset=utf-8"}
+    assert client.post("/api/sheet-music", content=b" " * (sheet_music_routes.MAX_JSON_BYTES + 1),
+                       headers=headers).status_code == 413
+    assert client.post("/api/sheet-music", content=(b" " * 1_000_000 for _ in range(4)), headers=headers).status_code == 413
+    # A MIDI file past its own limit is refused in JSON too.
+    assert client.post("/api/sheet-music", json=json_body(b"M" * (sheet_music.MAX_MIDI_BYTES + 1))).status_code == 422
+
+    odd = '[[NaN, 2, "a"], [Infinity, 3, "b"], [-1, 0, "c"], [true, 1, "d"], [1' + "0" * 400 + ', 1, "e"], [4, 1, 7], ' \
+          '[8, "x", "' + "w" * 5000 + '"]]'
+    body = json.dumps(json_body(data))[:-1] + ', "lyrics": ' + odd + "}"
+    response = client.post("/api/sheet-music", content=body, headers=headers)
+    assert response.status_code == 200
+    many = [[i / 100, i / 100 + 1, "la"] for i in range(5000)]
+    chart = client.post("/api/sheet-music", json=json_body(data, many)).json()["chart"]
+    assert max(i for words in chart["line_lyrics"] for i in words) < 3000
+
+    # The same limits and sign-in as the raw file.
+    settings.billing.providers = ["google_play"]
+    assert client.post("/api/sheet-music", json=json_body(data)).status_code == 401
+
+
+def test_revisions_are_told_with_the_sheet_music_and_by_the_server(api_context):
+    client, _, _ = api_context
+    answer = client.post("/api/sheet-music", content=midi_bytes([(0, 1, 60)])).json()
+    assert answer["revisions"] == sheet_music.REVISIONS
+    assert client.get("/api/server-info").json()["sheet_music_revisions"] == sheet_music.REVISIONS
+
+
+# What each revision makes of the songs below. Other digests mean that the same file now gets other sheet music or
+# another chart: raise that number in sheet_music.REVISIONS, so apps offer it, and put the new digest here.
+REVISION_DIGESTS = {"score": (1, "03f66e43099220a5"), "chart": (2, "cce981e18a177732")}
+
+
+def test_a_changed_output_raises_its_revision():
+    from tests import chord_songs
+
+    beats, _ = chord_songs.song_beats(chord_songs.GLEBOKO_TAK, chord_songs.GLEBOKO_TAK_FORM)
+    song = chord_songs.midi(beats)
+    words = [(i * 7.0, i * 7.0 + 5, ["first words", "some other line", "come back again"][i % 3]) for i in range(30)]
+    tune = [(i * 0.75, i * 0.75 + 0.7, 60 + i * 7 % 24) for i in range(200)]
+    bass = [(i * 3.0, i * 3.0 + 2.5, 36 + i * 5 % 12) for i in range(50)]
+    waltz = midi_bytes(tune + bass, [(0, mido.MetaMessage("time_signature", numerator=3, denominator=4))])
+    digests = {"score": hashlib.sha256(), "chart": hashlib.sha256()}
+    for data, lyrics in ((song, None), (song, words), (waltz, None), (waltz, words)):
+        score = sheet_music.generate(data, "Song", lyrics).as_json()
+        chart = score.pop("chart")
+        del score["revisions"]
+        for name, part in (("score", score), ("chart", chart)):
+            digests[name].update(json.dumps(part, sort_keys=True).encode())
+    assert {name: (sheet_music.REVISIONS[name], digest.hexdigest()[:16]) for name, digest in digests.items()} \
+        == REVISION_DIGESTS

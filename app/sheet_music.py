@@ -29,6 +29,10 @@ import mido
 from app import chords
 
 VERSION = 1
+# Raised by one whenever the same MIDI file gets different sheet music (score) or a different chord chart (chart), so
+# an app can offer its user the new one in place of the one it keeps. tests/test_sheet_music.py fails until it is.
+# Answers from before revisions were told count as 1.
+REVISIONS = {"score": 1, "chart": 2}
 # Room for MAX_NOTES with their pedal and tempo messages, and no more: reading
 # the file is most of the work, also for messages that are not notes.
 MAX_MIDI_BYTES = 384 * 1024
@@ -128,6 +132,7 @@ class Score:
     def as_json(self) -> dict:
         return {
             "version": VERSION,
+            "revisions": REVISIONS,
             "title": self.title,
             "divisions": DIVISIONS,
             "key": {"fifths": self.fifths, "mode": self.mode},

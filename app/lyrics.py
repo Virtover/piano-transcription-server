@@ -13,6 +13,7 @@ it is given."""
 import html
 import json
 import logging
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -313,6 +314,20 @@ def make_lyrics(folder: Path, track: CaptionTrack, clip: Clip | None = None,
         return target
     finally:
         remove_caption_files(folder)
+
+
+def chart_line(start: Any, end: Any, text: Any) -> tuple[float, float, str]:
+    """A lyric line for the chord chart as (start, end, text), from untrusted values: (NaN, NaN, "") where the
+    start is no time, so the lines after it keep their indices."""
+    def seconds(value: Any) -> float | None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= MAX_TIME:
+            return None
+        return float(value)
+
+    if (first := seconds(start)) is None:
+        return math.nan, math.nan, ""
+    last = seconds(end)
+    return first, first if last is None else last, text[:MAX_LINE_CHARS] if isinstance(text, str) else ""
 
 
 def read_lyrics(data: bytes) -> dict[str, Any] | None:

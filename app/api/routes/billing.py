@@ -14,7 +14,7 @@ from redis.exceptions import RedisError
 
 from app.billing import Billing, SubscriptionOwned, transcription_cost
 from app.config import settings
-from app import clips, controls, google_play, maintenance, stripe_billing, video_check, video_info, video_sites
+from app import clips, controls, google_play, maintenance, sheet_music, stripe_billing, video_check, video_info, video_sites
 from app.errors import SourceBusy, SourceError, SourceRefused, SourceTimedOut, SourceUnsupported
 from app.errors import SourceVideoUnavailable
 from app.maintenance import NoticeResponse
@@ -197,6 +197,11 @@ class ServerInfoResponse(BaseModel):
     # Whether POST /api/sheet-music makes sheet music of a MIDI file. Older
     # servers: false.
     sheet_music: bool = False
+    # The revisions of the sheet music and chord charts this server makes
+    # (sheet_music.REVISIONS): an app keeping an older one can offer the new
+    # one. With it, POST /api/sheet-music takes a song's lyrics too. Older
+    # servers: absent.
+    sheet_music_revisions: dict[str, int] | None = None
     # Whether video links' jobs get lyrics from their captions (WORKER_LYRICS):
     # a job's status then says lyrics: true when it has some. Older servers: false.
     lyrics: bool = False
@@ -497,6 +502,7 @@ def server_info() -> ServerInfoResponse:
         trimming=True,
         piano_levels=True,
         sheet_music=True,
+        sheet_music_revisions=sheet_music.REVISIONS,
         lyrics=settings.worker.lyrics,
     )
     # Always present, null when nothing is planned.

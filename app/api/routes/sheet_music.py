@@ -13,8 +13,11 @@ user's limits, so a new song never waits behind a library being filled. They
 are bounded by the job instead: JOB_LIMIT in JOB_WINDOW, on the background slots."""
 
 import asyncio
+import base64
+import binascii
 import gzip
 import hashlib
+import json
 import logging
 import multiprocessing
 import re
@@ -27,7 +30,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from redis import Redis
 
-from app import sheet_music
+from app import lyrics as song_lyrics, sheet_music
 from app.auth import AuthenticatedUser, current_user
 from app.config import settings
 
@@ -58,6 +61,8 @@ JOB_KEY = "sheet_music:job:"
 # Longer than any generation; the mark of one under way outlives an API that stopped.
 USER_BUSY_SECONDS = 120
 USER_KEY = "sheet_music:user:"
+# A JSON body: the MIDI file in base64, and room for every lyric line allowed.
+MAX_JSON_BYTES = sheet_music.MAX_MIDI_BYTES * 4 // 3 + 2 * 1024 * 1024
 # Smaller answers are sent as they are.
 GZIP_MIN_BYTES = 1024
 slots = threading.BoundedSemaphore(SLOTS)
@@ -228,6 +233,19 @@ async def answer(request: Request, content: bytes, title: str | None, musicxml: 
     return Response(content=content, media_type=media_type, headers=headers)
 
 
+def read_json_body(body: bytes) -> tuple[bytes, list[tuple[float, float, str]] | None]:
+    """The MIDI file and lyric lines of a JSON body. Raises SheetMusicError for one that is not as documented."""
+    try:
+        document = json.loads(body)
+        midi = base64.b64decode(document["midi"], validate=True)
+        lines = document.get("lyrics")
+        if lines is not None:
+            lines = [song_lyrics.chart_line(start, end, text) for start, end, text in lines[:song_lyrics.MAX_LINES]]
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError, binascii.Error):
+        raise sheet_music.SheetMusicError("The request is not a MIDI file with lyrics in JSON") from None
+    return midi, lines or None
+
+
 @router.post("")
 async def create_sheet_music(
     request: Request,
@@ -236,24 +254,31 @@ async def create_sheet_music(
     background: bool = Query(False, description="Made ahead of need, such as for a whole library: its own budget."),
     user: AuthenticatedUser | None = Depends(current_user),
 ):
-    """Sheet music of the MIDI file sent as the raw request body."""
+    """Sheet music of the MIDI file sent as the raw request body, or with the song's lyrics as JSON (application/json):
+    {"midi": base64, "lyrics": [[start, end, text], ...]}."""
+    as_json = request.headers.get("content-type", "").split(";")[0].strip().lower() == "application/json"
+    limit = MAX_JSON_BYTES if as_json else sheet_music.MAX_MIDI_BYTES
     too_large = HTTPException(
         status_code=413,
         detail={"message": f"The MIDI file is larger than {sheet_music.MAX_MIDI_BYTES // 1024} KB",
                 "error_code": sheet_music.SheetMusicError.code},
     )
     content_length = request.headers.get("content-length", "")
-    if content_length.isdigit() and int(content_length) > sheet_music.MAX_MIDI_BYTES:
+    if content_length.isdigit() and int(content_length) > limit:
         raise too_large
     body = bytearray()
     async for chunk in request.stream():
         body += chunk
-        if len(body) > sheet_music.MAX_MIDI_BYTES:
+        if len(body) > limit:
             raise too_large
     musicxml = format == "musicxml"
     busy = await run_in_threadpool(start_for_user, user, background)
     try:
-        content = await generate(bytes(body), title, musicxml, background)
+        data, lyrics = bytes(body), None
+        if as_json:
+            data, lyrics = await run_in_threadpool(read_json_body, data)
+        # A MIDI file past MAX_MIDI_BYTES is refused before it is read.
+        content = await generate(data, title, musicxml, background, None if musicxml else lyrics)
     except Busy:
         if busy is not None:
             # Not counted: it was never made, and the app retries.

@@ -1,5 +1,4 @@
 import json
-import math
 import shutil
 import time
 import uuid
@@ -936,17 +935,11 @@ def chart_lyrics(job_id: str, job: dict[str, str]) -> list[tuple[float, float, s
     document = lyrics.read_lyrics(data) if data is not None else None
     if document is None:
         return None
-    lines = []
-    for line in document["lines"][:lyrics.MAX_LINES]:
-        line = line if isinstance(line, dict) else {}
-        start, end, text = line.get("start"), line.get("end"), line.get("text")
-        number = (int, float)
-        if not isinstance(start, number) or isinstance(start, bool):
-            start = math.nan
-        if not isinstance(end, number) or isinstance(end, bool):
-            end = start
-        lines.append((float(start), float(end), text[:lyrics.MAX_LINE_CHARS] if isinstance(text, str) else ""))
-    return lines
+    return [
+        lyrics.chart_line(line.get("start"), line.get("end"), line.get("text")) if isinstance(line, dict)
+        else lyrics.chart_line(None, None, None)
+        for line in document["lines"][:lyrics.MAX_LINES]
+    ]
 
 
 def stored_file_bytes(job_id: str, job: dict[str, str], name: str, limit: int) -> bytes | None:
