@@ -1,7 +1,8 @@
 import importlib.util
 import json
-import tempfile
 import os
+import socket
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -640,6 +641,33 @@ def test_a_hub_port_another_program_holds_stops_the_start_before_anything_change
     out = capsys.readouterr().out
     assert "port 8333" in out and "restart Docker Desktop" in out
     assert not any("up" in command for command in calls)
+
+
+def test_a_listening_program_holds_a_port_and_a_closed_one_is_free():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        assert server.port_in_use("127.0.0.1", port) is True
+    assert server.port_in_use("127.0.0.1", port) is False
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows binds over closed connections anyway")
+def test_connections_just_closed_do_not_hold_a_port():
+    # A start right after a stop: the side that closed first keeps the address in TIME_WAIT for a minute.
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        client = socket.create_connection(("127.0.0.1", port))
+        accepted, _ = listener.accept()
+        accepted.close()
+        client.recv(1)
+        client.close()
+
+    with socket.socket() as plain, pytest.raises(OSError):
+        plain.bind(("127.0.0.1", port))
+    assert server.port_in_use("127.0.0.1", port) is False
 
 
 def test_a_load_balancer_kubernetes_left_is_named_with_the_command(tmp_path, capsys):

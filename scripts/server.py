@@ -772,6 +772,10 @@ def port_in_use(address: str, port: int) -> bool:
     except OSError:
         pass
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        if os.name != "nt":
+            # Connections closed within the last minute (TIME_WAIT), as after a stop, hold no port: Docker binds
+            # over them, and only a listening program is in the way. On Windows the option means something else.
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             probe.bind((address, port))
         except OSError:
