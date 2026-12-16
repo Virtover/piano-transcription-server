@@ -656,6 +656,8 @@ def test_a_listening_program_holds_a_port_and_a_closed_one_is_free():
 def test_connections_just_closed_do_not_hold_a_port():
     # A start right after a stop: the side that closed first keeps the address in TIME_WAIT for a minute.
     with socket.socket() as listener:
+        # As Docker listens: Linux lets an address be taken again only if its last owner allowed it.
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         port = listener.getsockname()[1]
