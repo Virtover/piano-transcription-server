@@ -11,6 +11,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse
+from starlette.requests import ClientDisconnect
 from redis import Redis
 
 from app import error_report, maintenance
@@ -320,6 +321,16 @@ async def validation_error(request: Request, error: RequestValidationError):
     """FastAPI's own 422, whose detail repeats the input: a body with NaN
     in it could not be answered, and became a 500."""
     return JSONResponse(status_code=422, content={"detail": finite_json(jsonable_encoder(error.errors()))})
+
+
+@app.exception_handler(ClientDisconnect)
+async def client_disconnected(request: Request, error: ClientDisconnect):
+    """A client that went away while sending its request body (an app sent to
+    the background, a phone off the network) is no fault of the server: logged,
+    not reported as an error. The route's own cleanup has run by then. 499, as
+    proxies write it; nobody reads the answer."""
+    logger.info("The client went away during its request: %s %s", request.method, request.url.path)
+    return PlainTextResponse("Client closed the request", status_code=499)
 
 
 @app.middleware("http")

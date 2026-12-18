@@ -232,6 +232,22 @@ def test_api_json_musicxml_and_gzip(api_context):
     assert gzip.decompress(raw).startswith(b'{"version":1')
 
 
+def test_a_client_that_goes_away_while_sending_is_no_error(api_context, monkeypatch, caplog):
+    from starlette.requests import ClientDisconnect, Request
+    client, _, _ = api_context
+
+    async def gone(self):
+        yield b"MThd"
+        raise ClientDisconnect()
+
+    monkeypatch.setattr(Request, "stream", gone)
+    with caplog.at_level("INFO"):
+        response = client.post("/api/sheet-music", content=b"MThd" * 10)
+    assert response.status_code == 499
+    assert not [r for r in caplog.records if r.levelname in ("ERROR", "CRITICAL")]
+    assert any("went away" in r.getMessage() for r in caplog.records)
+
+
 def test_api_refusals(api_context, monkeypatch):
     client, settings, _ = api_context
     response = client.post("/api/sheet-music", content=b"junk")
