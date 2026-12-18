@@ -19,6 +19,7 @@ aligned sheet's:
   root   the root alone
   majmin root and major or minor (a seventh is major, m7 minor; sus, dim as major and minor)
   full   root and the quality as the chart names it (the sheet's 9ths and 6ths reduced to the chart's qualities)
+  bass   root and the note under it (D/F#; a chord without a slash has its root there)
 With the recording's lyrics, the alignment also rewards a beat sung where the sheet's line has words (or not sung
 where it has none), which places the sheet's sections far better.
 Sections: a chart section boundary within a bar of the aligned sheet's is a hit (F1; a section played times times
@@ -342,6 +343,9 @@ def _label(chord: dict | None, kind: str, shift: int = 0):
         return root
     if kind == "majmin":
         return root, SIMPLE[chord["quality"]]
+    if kind == "bass":
+        # The root and the note under it: a chord without a slash has its root there.
+        return root, (chord["bass"] + shift) % 12 if chord.get("bass") is not None else root
     return root, chord["quality"]
 
 
@@ -357,7 +361,8 @@ def chart_beats(score) -> tuple[list, list[int], list[float]]:
         index = bisect.bisect_right(starts, start) - 1
         chord_index = chart["changes"][index]["chord"] if index >= 0 else None
         entry = None if chord_index is None else chart["chords"][chord_index]
-        labels.append(None if entry is None else {"root": entry["root_pc"], "quality": entry["quality"]})
+        labels.append(None if entry is None else {"root": entry["root_pc"], "quality": entry["quality"],
+                                                  **({"bass": entry["bass_pc"]} if "bass_pc" in entry else {})})
     return labels, [start for start, _, _ in beats], []
 
 
@@ -470,7 +475,7 @@ def score_chart(score, song: dict, lyric_lines=None) -> dict:
     result = {"metered": chart["metered"], "beats": len(path), "shift": shift, "rate": alignment["rate"]}
     if not path:
         return result
-    for kind in ("root", "majmin", "full"):
+    for kind in ("root", "majmin", "full", "bass"):
         hits = sum(1 for t, frame in enumerate(path)
                    if labels[first + t] is not None and _label(labels[first + t], kind) == _label(slots[frames[frame]], kind, shift))
         result[kind] = hits / len(path)
@@ -567,7 +572,7 @@ def command_score(args) -> None:
             if not group:
                 continue
             line = f"{name:>14} {'held-out' if held else 'tuning':8} n={len(group):2d}"
-            for key in ("root", "majmin", "full", "sections_f1", "names", "lines_f1"):
+            for key in ("root", "majmin", "full", "bass", "sections_f1", "names", "lines_f1"):
                 values = [r[key] for r in group if key in r]
                 if values:
                     line += f" {key}={sum(values) / len(values):.3f}"
@@ -581,7 +586,7 @@ def _format(row: dict) -> str:
     if not row.get("beats"):
         return f"{row['id']} {row['file']:>14} no chart"
     parts = [f"{row['id']} {row['file']:>14} {'M' if row['metered'] else 'U'}{'*' if row['held_out'] else ' '}",
-             f"root={row['root']:.2f} mm={row['majmin']:.2f} full={row['full']:.2f}",
+             f"root={row['root']:.2f} mm={row['majmin']:.2f} full={row['full']:.2f} bass={row['bass']:.2f}",
              f"sec={row['sections_f1']:.2f}/{row['sections']}"]
     if "names" in row:
         parts.append(f"names={row['names']:.2f}")
