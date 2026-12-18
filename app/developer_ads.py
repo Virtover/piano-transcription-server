@@ -31,6 +31,21 @@ ARTS = (
     "random", "lonely_piano", "whole_rest", "server_log", "gpu_album", "statue",
     "metronome", "spin_class", "newspaper", "coffee", "prize",
 )
+# The app's own ads (IdleAds.kt's idleAds), each known by its drawing, with its product.
+APP_ADS = {
+    "lonely_piano": "Lonely Piano Rescue",
+    "whole_rest": "Silence Edition™",
+    "server_log": "Server Logs Premium",
+    "gpu_album": "GPU Fan Noise, Vol. 1",
+    "statue": "Statue Pro",
+    "metronome": "Metronome Plus",
+    "spin_class": "Maxwell Spin Class",
+    "newspaper": "The Daily Keys",
+    "coffee": "Developer Fuel",
+    "prize": "Piano Weave: 2137 tokens",
+}
+# How long apps are asked to show an ad now; they ask every few seconds while open.
+SHOW_SECONDS = 120
 LENGTHS = {"product": 40, "headline": 80, "body": 300, "cta": 24}
 MAX_IMAGES = 6
 IMAGE_BYTES = 1024 * 1024

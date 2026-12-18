@@ -121,6 +121,51 @@ def test_the_command_line_adds_lists_and_ends(developers, capsys):
     assert ads.listing() == []
 
 
+def test_apps_are_asked_to_show_an_ad_now(developers):
+    from app.admin.common import AdminError
+    from app.worker import tasks
+    client, _, billing = developers
+    url = "/api/developer/ads/show"
+    assert client.get(url, headers=bearer("regular")).status_code == 403
+    assert client.get(url, headers=bearer("dev")).json() == {"show": None}
+
+    # One of the app's own; a random one is chosen here, the same for every app.
+    ads.show("app", "coffee", "chris")
+    first = client.get(url, headers=bearer("dev")).json()["show"]
+    assert (first["source"], first["ad"]) == ("app", "coffee")
+    assert 0 < tasks.redis.ttl("controls:developer_ad") <= developer_ads.SHOW_SECONDS
+    ads.show("app", "random", "chris")
+    second = client.get(url, headers=bearer("dev")).json()["show"]
+    assert second["ad"] in developer_ads.APP_ADS and second["id"] != first["id"]
+
+    # A stored one, while it has not ended.
+    item, images = ads.build(fields(), [])
+    ads.add(item, images, replace=False, actor="chris")
+    ads.show("stored", "spin", "chris")
+    assert client.get(url, headers=bearer("dev")).json()["show"]["ad"] == "spin"
+    assert billing.read("SELECT action FROM admin_actions ORDER BY id DESC LIMIT 1")[0]["action"] == "ads.show"
+    ads.end("spin", "chris")
+    for source, ad, problem in [("stored", "spin", "has ended"), ("stored", "none", "No ad"),
+                                ("app", "explosion", "own ads are"), ("web", "coffee", "source is")]:
+        with pytest.raises(AdminError, match=problem):
+            ads.show(source, ad, "chris")
+
+
+def test_every_drawing_has_the_apps_own_ad():
+    assert ("random", *developer_ads.APP_ADS) == developer_ads.ARTS
+
+
+def test_the_command_line_asks_for_an_ad_now(developers, capsys):
+    from app import controls
+    from app.worker import tasks
+    assert admin_main(["ads", "show", "--app", "prize", "--dry-run", "--by", "chris"]) == 0
+    assert controls.developer_ad_to_show(tasks.redis) is None
+    assert admin_main(["ads", "show", "--app", "prize", "--by", "chris"]) == 0
+    assert controls.developer_ad_to_show(tasks.redis)["ad"] == "prize"
+    assert "Asked for prize" in capsys.readouterr().out
+    assert admin_main(["ads", "show", "--by", "chris"]) != 0
+
+
 def test_texts_cannot_hide_or_reorder_what_is_shown():
     # A right-to-left override, a zero-width space, a line break in a headline.
     for name, value in [("headline", "Spin‮evil"), ("cta", "Bo​ok"), ("headline", "One\ntwo")]:

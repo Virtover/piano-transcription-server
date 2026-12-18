@@ -508,6 +508,10 @@ function planSummary(action, plan) {
       facts([["ID", plan.id], ["Images", plural(plan.images.length, "image", "images")],
         ["New images", plan.new_images.length ? plan.new_images.map((image) => `${image.media_type.replace("image/", "")}, ${bytes(image.bytes)}`).join("; ") : "none"]]));
   }
+  if (action === "ads.show") {
+    return el("div", { class: "change-summary" }, facts([["Ad", plan.product], ["From", plan.source === "app" ? "the app's own" : "this server"],
+      ["Asked for", span(plan.for_seconds)]]));
+  }
   if (action === "job.cancel") {
     const charge = !plan.billed ? "nothing (billing is off)" : plan.refund ? "nothing (refund)" : `${fmt(plan.charge)} of ${fmt(plan.full_cost)} minutes`;
     return el("div", { class: "change-summary" }, facts([["Job", el("span", { class: "mono", text: plan.job_id })], ["Now", statusBadge(plan.status)],
@@ -1954,6 +1958,26 @@ function endAd(id) {
   change("ads.end", { id }, { title: `End ${id}`, after: () => open("ads") });
 }
 
+// Asks developers' open apps to show an ad now: a stored one by its ID, or one of the app's own by its drawing.
+function showAd(source, ad, name) {
+  change("ads.show", { source, ad }, { title: `Show ${name} now`,
+    describe: el("p", { class: "pw-hint", text: "Every developer's open app shows it within seconds, or once its song stops. One opened in the next two minutes shows it too." }),
+    after: () => open("ads") });
+}
+
+// The ads built into the app: nothing to edit, but each can be shown now.
+function appAdsCard(appAds) {
+  return el("section", { class: "card ad-row-side" },
+    el("h2", { text: "The app's own ads" }),
+    el("p", { class: "pw-hint", text: canChange("ads.show") ? "Built into the app. Press one to show it now on every developer's open app." : "Built into the app." }),
+    el("div", { class: "toolbar" },
+      canChange("ads.show") ? qbtn("🎲 Show a random one", "c-gold", () => showAd("app", "random", "a random ad")) : null,
+      appAds.map((ad) => {
+        const label = `${AD_ART_EMOJI[ad.art] || ""} ${ad.product}`;
+        return canChange("ads.show") ? qbtn(label, "c-blue", () => showAd("app", ad.art, ad.product)) : badge(label, "quiet");
+      })));
+}
+
 function adRow(item) {
   if (item.state === "invalid") {
     return el("section", { class: "card ad-row" }, alertBox("bad", `${item.id} no longer passes the checks and is not shown; replace or end it`),
@@ -1970,6 +1994,7 @@ function adRow(item) {
         ["Changed", item.updated_at ? when(item.updated_at) : "–"]]),
       el("div", { class: "toolbar" },
         canChange("ads.add") ? qbtn(live ? "Edit" : "Show again", "c-gold", () => adEditor(item, true)) : null,
+        live && canChange("ads.show") ? qbtn("Show now", "c-blue", () => showAd("stored", item.id, item.product)) : null,
         live && canChange("ads.end") ? qbtn("End", "c-red", () => endAd(item.id)) : null)));
 }
 
@@ -2111,8 +2136,9 @@ async function adsView() {
   const subtitle = "Made-up ads developers' apps show at random moments, besides their own";
   fill(main, head("Developer ads", subtitle), skeleton());
   let items;
+  let appAds;
   try {
-    items = await api("/api/ads?ended=true");
+    [items, appAds] = await Promise.all([api("/api/ads?ended=true"), api("/api/ads/app")]);
   } catch (error) {
     fill(main, head("Developer ads", subtitle), errorBox(error));
     return;
@@ -2126,7 +2152,8 @@ async function adsView() {
       segmented([["current", `Shown ${current.length}`], ["ended", `Ended ${ended.length}`]], adTab, (value) => { adTab = value; adsView(); }),
       canChange("ads.add") ? qbtn("New ad", "c-gold", () => adEditor()) : null),
     shown.length ? el("div", { class: "ad-list" }, shown.map(adRow))
-      : el("section", { class: "card" }, emptyState(adTab === "ended" ? "No ad has ended yet" : "No developer ads: the apps show only their own", "ads")));
+      : el("section", { class: "card" }, emptyState(adTab === "ended" ? "No ad has ended yet" : "No developer ads: the apps show only their own", "ads")),
+    appAdsCard(appAds));
 }
 
 // --- Audit -----------------------------------------------------------------------------------------

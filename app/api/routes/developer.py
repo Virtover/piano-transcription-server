@@ -125,6 +125,27 @@ def developer_ad_list(user: AuthenticatedUser = Depends(require_developer)) -> D
     return DeveloperAdsResponse(ads=found)
 
 
+class AdToShow(BaseModel):
+    # New for every request, so an app shows each once.
+    id: str
+    # stored: ad is an ID from GET /api/developer/ads, read afresh; app: one
+    # of the app's own, by its drawing (developer_ads.APP_ADS).
+    source: str
+    ad: str
+
+
+class AdToShowResponse(BaseModel):
+    show: AdToShow | None = None
+
+
+@router.get("/ads/show", response_model=AdToShowResponse)
+def developer_ad_to_show(user: AuthenticatedUser = Depends(require_developer)) -> AdToShowResponse:
+    """The ad an administrator asks developers' apps to show now, if any
+    (app.admin.ads.show). Apps ask every few seconds while open."""
+    show = controls.developer_ad_to_show(redis)
+    return AdToShowResponse(show=AdToShow(**show) if show else None)
+
+
 @router.get("/ads/images/{image_id}")
 def developer_ad_image(image_id: str, user: AuthenticatedUser = Depends(require_developer)) -> Response:
     try:
