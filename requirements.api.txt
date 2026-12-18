@@ -18,6 +18,8 @@ boto3==1.43.117
 # The piano levels of ensemble results (app/transcription/ensemble/piano_levels.py),
 # which the remote worker makes for RunPod endpoints that return none.
 mido==1.3.3
+# Chord charts (app/chords.py): how bars that repeat sound alike, and how each chord fits each beat.
+numpy==2.2.6
 # Encrypts off-site billing backups (age format).
 pyrage==1.4.0
 # Not pinned: video sites change often, and an old yt-dlp stops working.

@@ -28,6 +28,12 @@ RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin app \
 	&& mkdir -p /data /billing \
 	&& chown app:app /data /billing
 
+# numpy's matrix library on one thread: the sheet music children import it
+# before their address-space limit (app/sheet_music.py, limit_process) is set,
+# and a thread per core would reserve much of that limit for buffers. Chord
+# charts multiply small matrices only.
+ENV OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+
 COPY app ./app
 
 USER app

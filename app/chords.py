@@ -7,12 +7,16 @@ comes in the same answer, from the same parsed notes, at no extra request.
 Chords: each beat gets the pitch classes sounding in it, weighed by how long
 they sound there (a held note fades over the next beats), and the lowest
 note sounding, the bass. Every chord of CHORDS on every root is scored
-against them, and a Viterbi pass picks the sequence that fits best with a
+against them (the cosine of the beat's pitch classes with the chord's tones,
+so a chord with tones that do not sound fits less: C E G is C, not Am7), and a
+Viterbi pass picks the sequence that fits best with a
 cost for every change, higher off the strong beats: melody notes and passing
 tones average out over a chord's beats instead of changing it. A change
 where a new bass is struck costs little, so a chord of one beat is heard.
 Notes sound as long as the sustain pedal holds them (app.sheet_music gives
-them so), and a short silence keeps the chord before it.
+them so), and a short silence keeps the chord before it. Each chord's
+quality (C, C7, Cmaj7, Csus4, ...) is then chosen over its whole span
+(_qualities): a seventh that sounds through the chord is written.
 
 Lines: with the song's lyrics (a job's captions, app.lyrics), the chart's
 lines start where its lyric lines do, snapped to the nearest bar, or without
@@ -38,14 +42,19 @@ Names (intro, verse, chorus, bridge, ...) are guesses from where and how
 often they come; the app lets the user correct them.
 Names are codes, never text: the app shows them in its own language.
 
+Repeats: bars that are played again share what is heard in them before the
+chords are chosen (_pool_repeats), so a passage that comes back reads alike.
+
 Every step is linear in the notes and beats, or bounded by a constant
-(MAX_GROUPS, MAX_NGRAM); nothing here imports app.config or numpy.
+(MAX_GROUPS, MAX_NGRAM, POOL_HORIZON); nothing here imports app.config.
 """
 
 import bisect
 import math
 import re
 import statistics
+
+import numpy as np
 
 # Krumhansl and Kessler's key profiles, from the tonic up.
 MAJOR_PROFILE = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
@@ -67,8 +76,22 @@ CHORDS = [
     ("add9", (0, 2, 4, 7), 0.6, ""),
     ("madd9", (0, 2, 3, 7), 0.6, "m"),
 ]
+# How a chord fits a beat: COSINE_SCALE times (the cosine of the beat's pitch classes with the chord's tones, less
+# COSINE_FLOOR), less the chord's cost. Tuned on real recordings (scripts/chord_eval.py).
+COSINE_SCALE = 1.5
+COSINE_FLOOR = 0.4
+# Bars played again share what is heard in them (_pool_repeats): windows of POOL_BARS bars alike above the song's
+# POOL_QUANTILE of likenesses (at least POOL_FLOOR, at most POOL_CEILING: in a song played alike every time, a
+# repeat with one bar played otherwise still counts), each beat adding POOL_WEIGHT times its repeats' mean, compared
+# within POOL_HORIZON bars.
+POOL_BARS = 4
+POOL_QUANTILE = 0.9
+POOL_FLOOR = 0.5
+POOL_CEILING = 0.9
+POOL_WEIGHT = 2.0
+POOL_HORIZON = 256
 # The bass on the chord's root, or on another of its tones (an inversion).
-BASS_ROOT = 0.4
+BASS_ROOT = 0.3
 BASS_TONE = 0.08
 # A chord of the key's scale is likelier than one outside it.
 DIATONIC = 0.12
@@ -91,8 +114,8 @@ SAME_ROOT_CHANGE = 0.75
 # The most beats a chart is made of: 3,000 bars of eight beats. An odd meter can make many more (255/16), and the
 # decoding's work grows with them: past this, the sheet music comes without a chart.
 MAX_BEATS = 24_000
-# Without bars: a change anywhere.
-UNMETERED_CHANGE = 0.6
+# Without bars: a change anywhere (cheaper than on a bar line, against the cosine's narrower range of fits).
+UNMETERED_CHANGE = 0.4
 # A held note's weight in the beats after its start, beat by beat, then SUSTAIN[-1] while it lasts, up to
 # MAX_SUSTAIN beats: a chord held through two bars still counts in the second, and each note costs a bounded amount.
 SUSTAIN = (1.0, 0.6, 0.35, 0.2)
@@ -301,6 +324,138 @@ def _states(fifths: int, mode: str) -> list[tuple[int, int, tuple[int, ...], flo
     return states
 
 
+def _emissions(weights, basses, states) -> "np.ndarray":
+    """How well each chord fits each beat, as (beats, states): the cosine of the beat's pitch-class weights with
+    the chord's tones, so a chord with tones that do not sound fits less than one whose tones all do (C E G
+    fits C better than Am7, which holds them all too), and the bass on its root or another of its tones."""
+    count = len(states)
+    templates = np.zeros((count, 12))
+    for s, (_, _, tones, _) in enumerate(states):
+        templates[s, list(tones)] = 1.0 / math.sqrt(len(tones))
+    w = np.asarray(weights, dtype=float).reshape(-1, 12)
+    norms = np.linalg.norm(w, axis=1, keepdims=True)
+    fits = COSINE_SCALE * ((w / np.where(norms > 0, norms, 1.0)) @ templates.T - COSINE_FLOOR)
+    fits -= np.array([cost for *_, cost in states])
+    roots = np.array([root for root, *_ in states])
+    for t, bass in enumerate(basses):
+        if bass is not None:
+            fits[t] += np.where(roots == bass, BASS_ROOT, np.where(templates[:, bass] > 0, BASS_TONE, 0.0))
+    return fits
+
+
+def _qualities(path: list[int | None], weights, beats, states) -> list[int | None]:
+    """The quality of every beat of path, decoded again within each span of one root and family (major or
+    minor, as the simple chart writes it): each quality of that family fits a beat by 2 * the share of its tones
+    - 1 - its cost, and a change of quality on the root costs SAME_ROOT_CHANGE of the beat's change (Csus4 C).
+    The cosine of _emissions finds roots and families best, but hears a played seventh as little more than its
+    triad; this way a seventh, sixth, or ninth that sounds through the chord is written."""
+    w = np.asarray(weights, dtype=float).reshape(-1, 12)
+    energies = w.sum(axis=1)
+    sounding = energies[energies > 0]
+    usual = float(np.median(sounding)) if len(sounding) else 1.0
+    scales = np.minimum(1.0, energies / (usual * QUIET))
+    shares = w / np.where(energies > 0, energies, 1.0)[:, None]
+    qualities = len(CHORDS)
+    minor = [CHORDS[q][3] == "m" for q in range(qualities)]
+    result = list(path)
+    t = 0
+    while t < len(path):
+        end = t
+        family = None if path[t] is None else minor[states[path[t]][1]]
+        root = None if path[t] is None else states[path[t]][0]
+        while end < len(path) and path[end] is not None and family is not None \
+                and states[path[end]][0] == root and minor[states[path[end]][1]] == family:
+            end += 1
+        if family is None:
+            t += 1
+            continue
+        options = [root * qualities + q for q in range(qualities) if minor[q] == family]
+        members = np.zeros((len(options), 12))
+        for i, s in enumerate(options):
+            members[i, list(states[s][2])] = 1.0
+        costs = np.array([states[s][3] for s in options])
+        fits = (2 * shares[t:end] @ members.T - 1 - costs) * scales[t:end, None]
+        score = fits[0].copy()
+        back = []
+        for u in range(1, end - t):
+            turn = beats[t + u][2] * SAME_ROOT_CHANGE
+            stay_or_turn = np.maximum(score, score.max() - turn)
+            back.append(np.where(score >= score.max() - turn, np.arange(len(options)), int(score.argmax())))
+            score = stay_or_turn + fits[u]
+        choice = int(score.argmax())
+        for u in range(end - t - 1, -1, -1):
+            result[t + u] = options[choice]
+            if u:
+                choice = int(back[u - 1][choice])
+        t = end
+    return result
+
+
+def _pool_repeats(weights: list[list[float]], beats) -> list[list[float]]:
+    """Bars that are played again share what is heard in them, so a passage that comes back is read alike each
+    time and a passing note in one playing does not decide its chord.
+
+    Bars repeat one another where the POOL_BARS bars from them sound alike, bar by bar (the mean cosine of their
+    pitch classes), above the song's own POOL_QUANTILE of such likenesses (within POOL_FLOOR and POOL_CEILING):
+    a song's bars are all somewhat alike (one key, often one pattern), so only its likeliest repeats count. Each beat then adds, at
+    POOL_WEIGHT of its own weight, the mean of the same beat in its bar's repeats. Bars are compared within
+    POOL_HORIZON bars of each other only, so the work and memory grow linearly with the song."""
+    starts = [t for t, beat in enumerate(beats) if beat[2] == CHANGE_BAR]
+    count = len(starts)
+    if count < 2 * POOL_BARS:
+        return weights
+    bounds = np.array(starts + [len(beats)])
+    lengths = np.diff(bounds)
+    w = np.asarray(weights, dtype=float).reshape(-1, 12)
+    bars = np.add.reduceat(w, bounds[:-1], axis=0) if len(w) else np.zeros((count, 12))
+    norms = np.linalg.norm(bars, axis=1, keepdims=True)
+    bars = bars / np.where(norms > 0, norms, 1.0)
+    # For each distance d between bars: the likeness of the windows of POOL_BARS bars at i and i + d.
+    windows = {}
+    for d in range(POOL_BARS, min(POOL_HORIZON, count - POOL_BARS) + 1):
+        alike = np.einsum("ij,ij->i", bars[:-d], bars[d:])
+        sums = np.concatenate(([0.0], np.cumsum(alike)))
+        windows[d] = (sums[POOL_BARS:] - sums[:-POOL_BARS]) / POOL_BARS   # window at i: bars i..i+POOL_BARS-1
+    if not windows:
+        return weights
+    every = np.concatenate(list(windows.values()))
+    rank = min(len(every) - 1, int(POOL_QUANTILE * len(every)))
+    limit = max(POOL_FLOOR, min(POOL_CEILING, float(np.partition(every, rank)[rank])))
+    energies = w.sum(axis=1)
+    shares = w / np.where(energies > 0, energies, 1.0)[:, None]
+    added = np.zeros_like(w)
+    mates = np.zeros(count)
+    longest = int(lengths.max())
+    for d, window in windows.items():
+        # Bar i repeats bar i + d if a window holding both, in the same place, is alike enough.
+        best = np.full(count - d, -np.inf)
+        for k in range(POOL_BARS):
+            # the window that starts k bars before i
+            first = np.arange(count - d) - k
+            valid = (first >= 0) & (first < len(window))
+            best[valid] = np.maximum(best[valid], window[first[valid]])
+        left = np.nonzero((best >= limit) & (lengths[:-d] == lengths[d:]))[0]
+        if not len(left):
+            continue
+        right = left + d
+        mates[left] += 1
+        mates[right] += 1
+        for offset in range(longest):
+            inside = left[lengths[left] > offset]
+            if not len(inside):
+                break
+            a, b = bounds[inside] + offset, bounds[inside + d] + offset
+            np.add.at(added, a, shares[b])
+            np.add.at(added, b, shares[a])
+    per_beat = np.repeat(mates, lengths)
+    paired = per_beat > 0
+    if not paired.any():
+        return weights
+    result = w.copy()
+    result[paired] += POOL_WEIGHT * energies[paired, None] * added[paired] / per_beat[paired, None]
+    return result.tolist()
+
+
 def _decode(weights, basses, beats, states, moves=None) -> list[int | None]:
     """The state of every beat (None for no chord): the best sequence of chords, paying for each change."""
     if not beats:
@@ -309,7 +464,7 @@ def _decode(weights, basses, beats, states, moves=None) -> list[int | None]:
     sounding = [e for e in energies if e > 0]
     usual = statistics.median(sounding) if sounding else 1.0
     none = len(states)
-    tone_sets = [set(tones) for _, _, tones, _ in states]
+    fits = _emissions(weights, basses, states).tolist()
     score = [0.0] * (none + 1)
     back: list[bytes] = []
     best_index = [0] * len(beats)
@@ -349,12 +504,7 @@ def _decode(weights, basses, beats, states, moves=None) -> list[int | None]:
                 score[s] -= QUIET
             continue
         scale = min(1.0, energy / (usual * QUIET)) if usual else 1.0
-        share = [w / energy for w in weight]
-        for s, (root, _, tones, cost) in enumerate(states):
-            inside = sum(share[pc] for pc in tones)
-            fit = 2 * inside - 1 - cost
-            if bass is not None:
-                fit += BASS_ROOT if bass == root else BASS_TONE if bass in tone_sets[s] else 0.0
+        for s, fit in enumerate(fits[t]):
             score[s] += fit * scale
         score[none] -= scale
     path: list[int | None] = [0] * len(beats)
@@ -1210,7 +1360,8 @@ def chart(notes, onsets: list[int], step: float, measures, tempos, ticks_per_bea
         raise TooLong()
     weights, basses, moves = _profiles(notes, beats)
     states = _states(fifths, mode)
-    path = _fill_gaps(_decode(weights, basses, beats, states, moves), GAP_BEATS)
+    heard = _pool_repeats(weights, beats) if metered else weights
+    path = _fill_gaps(_qualities(_decode(heard, basses, beats, states, moves), heard, beats, states), GAP_BEATS)
 
     tonic = tonic_of(fifths, mode)
     totals = [0.0] * 12

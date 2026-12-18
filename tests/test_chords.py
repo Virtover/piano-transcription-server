@@ -231,6 +231,48 @@ def test_musicxml_writes_the_chord_symbols():
                          ("A", None, "sus4", None)]
 
 
+def test_a_chord_with_tones_that_do_not_sound_fits_less():
+    states = chords._states(0, "major")
+    c_major = next(i for i, s in enumerate(states) if s[:2] == (0, 0))
+    a_minor_7 = next(i for i, s in enumerate(states) if s[0] == 9 and chords.CHORDS[s[1]][0] == "m7")
+    # C E G: C major and A minor seventh (A C E G) both hold every tone that sounds; C fits better before its
+    # cost is counted, as the share of the chord's tones that sound is part of the fit.
+    fits = chords._emissions([[1.0, 0, 0, 0, 1.0, 0, 0, 1.0, 0, 0, 0, 0]], [None], states)[0]
+    assert fits[c_major] + states[c_major][3] > fits[a_minor_7] + states[a_minor_7][3]
+    # A C E G with A held longest: A minor seventh.
+    fits = chords._emissions([[1.0, 0, 0, 0, 1.0, 0, 0, 1.0, 0, 2.0, 0, 0]], [None], states)[0]
+    assert fits[a_minor_7] > fits[c_major]
+
+
+def test_a_passage_played_again_reads_alike():
+    # C Am F G four times, each bar's chord in the middle register with its root in the bass; in the third time,
+    # the C bar is played as A C E with no bass, which alone reads as Am. Its repeats say C.
+    progression = [(0, 4, 7), (9, 0, 4), (5, 9, 0), (7, 11, 2)]
+    notes = []
+    for time in range(4):
+        for bar, tones in enumerate(progression):
+            start = (time * 4 + bar) * 4
+            if time == 2 and bar == 0:
+                notes.extend((start + beat, start + beat + 1, pitch) for beat in range(4) for pitch in (57, 60, 64))
+                continue
+            notes.append((start, start + 4, 36 + tones[0]))
+            notes.extend((start + beat, start + beat + 1, 60 + pc) for beat in range(4) for pc in tones)
+    chart = chart_of(midi_bytes(notes, [(0, mido.MetaMessage("set_tempo", tempo=500_000))]))
+    assert [chord_at(chart, bar * 16) for bar in range(16)] == ["C", "Am", "F", "G"] * 4
+
+
+def test_repeats_are_compared_within_a_horizon(monkeypatch):
+    # The work grows linearly with the song: a bar is compared only with those within POOL_HORIZON bars.
+    monkeypatch.setattr(chords, "POOL_HORIZON", 8)
+    calls = []
+    original = chords.np.einsum
+    monkeypatch.setattr(chords.np, "einsum", lambda *a, **k: calls.append(1) or original(*a, **k))
+    beats = [(i, i + 1, chords.CHANGE_BAR if i % 4 == 0 else chords.CHANGE_BEAT) for i in range(4 * 200)]
+    weights = [[1.0 if pc in (0, 4, 7) else 0.0 for pc in range(12)] for _ in beats]
+    assert len(chords._pool_repeats(weights, beats)) == len(beats)
+    assert len(calls) == 8 - chords.POOL_BARS + 1
+
+
 def test_an_odd_meter_with_too_many_beats_has_sheet_music_without_a_chart(monkeypatch):
     monkeypatch.setattr(chords, "MAX_BEATS", 100)
     data = midi_bytes([(i, i + 1, 60) for i in range(60)],
