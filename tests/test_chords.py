@@ -146,8 +146,14 @@ def test_the_files_own_key_is_kept():
 
 
 def test_silence_is_no_chord():
+    # A silence of GAP_BEATS or more is no chord; a shorter one (a break, a part the transcription missed) keeps
+    # the chord before it, as a chord sheet goes on through it.
+    gap = chords.GAP_BEATS
+    chart = chart_of(midi_bytes([(0, 4, 60), (0, 4, 64), (0, 4, 67), (4 + gap, 8 + gap, 62), (4 + gap, 8 + gap, 65),
+                                 (4 + gap, 8 + gap, 69)]))
+    assert chord_at(chart, 0) == "C" and chord_at(chart, (4 + gap // 2) * 4) is None and chord_at(chart, (5 + gap) * 4) == "Dm"
     chart = chart_of(midi_bytes([(0, 4, 60), (0, 4, 64), (0, 4, 67), (12, 16, 62), (12, 16, 65), (12, 16, 69)]))
-    assert chord_at(chart, 0) == "C" and chord_at(chart, 8 * 4) is None and chord_at(chart, 13 * 4) == "Dm"
+    assert chord_at(chart, 0) == "C" and chord_at(chart, 8 * 4) == "C" and chord_at(chart, 13 * 4) == "Dm"
 
 
 def test_the_chart_comes_with_the_score_as_json():
@@ -259,6 +265,34 @@ def test_a_passage_played_again_reads_alike():
             notes.extend((start + beat, start + beat + 1, 60 + pc) for beat in range(4) for pc in tones)
     chart = chart_of(midi_bytes(notes, [(0, mido.MetaMessage("set_tempo", tempo=500_000))]))
     assert [chord_at(chart, bar * 16) for bar in range(16)] == ["C", "Am", "F", "G"] * 4
+
+
+def test_a_beat_read_otherwise_in_one_playing_takes_its_repeats_chord():
+    states = chords._states(0, "major")
+    of = {name: next(i for i, s in enumerate(states) if s[0] == root and chords.CHORDS[s[1]][0] == "")
+          for name, root in (("C", 0), ("F", 5), ("G", 7), ("A", 9))}
+    tones = {"C": (0, 4, 7), "F": (5, 9, 0), "G": (7, 11, 2), "A": (9, 1, 4)}
+    progression = ["C", "F", "G", "C"]
+
+    def song(times):
+        beats, weights, path = [], [], []
+        for t in range(times * 4 * 4):
+            beats.append((t, t + 1, chords.CHANGE_BAR if t % 4 == 0 else chords.CHANGE_BEAT))
+            name = progression[t // 4 % 4]
+            weights.append([1.0 if pc in tones[name] else 0.0 for pc in range(12)])
+            path.append(of[name])
+        return beats, weights, path
+
+    # Played six times, one beat of one playing read as A: its five repeats outvote it
+    beats, weights, path = song(6)
+    odd = list(path)
+    odd[2 * 16 + 1] = of["A"]
+    assert chords._vote(odd, weights, beats, states) == path
+    # Played twice: one repeat never changes a chord (it may be a turnaround of its own)
+    beats, weights, path = song(2)
+    odd = list(path)
+    odd[1] = of["A"]
+    assert chords._vote(odd, weights, beats, states) == odd
 
 
 def test_repeats_are_compared_within_a_horizon(monkeypatch):

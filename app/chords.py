@@ -90,6 +90,9 @@ POOL_FLOOR = 0.5
 POOL_CEILING = 0.9
 POOL_WEIGHT = 2.0
 POOL_HORIZON = 256
+# A beat's own chord counts this many votes against its repeats' (_vote; a tie keeps it): enough repeats outvote a
+# passing note, one repeat played otherwise never changes a chord struck on one beat (a turnaround).
+VOTE_OWN = 3.0
 # The bass on the chord's root, or on another of its tones (an inversion).
 BASS_ROOT = 0.3
 BASS_TONE = 0.08
@@ -120,10 +123,11 @@ UNMETERED_CHANGE = 0.4
 # MAX_SUSTAIN beats: a chord held through two bars still counts in the second, and each note costs a bounded amount.
 SUSTAIN = (1.0, 0.6, 0.35, 0.2)
 MAX_SUSTAIN = 16
-# A silence shorter than this many beats between two chords keeps the chord before it.
-GAP_BEATS = 8
+# A silence shorter than this many beats between two chords keeps the chord before it: a chord sheet goes on
+# through a rest, a break, or a part the transcription has few notes in (16 bars; measured with chord_eval.py).
+GAP_BEATS = 64
 # A beat quieter than this share of the usual beat counts for less, and a silent one is no chord.
-QUIET = 0.5
+QUIET = 0.25
 # Below the A under middle C, a note can be the bass; from the C above middle C, it is the melody's and counts
 # for less.
 BASS_BELOW = 57
@@ -391,19 +395,18 @@ def _qualities(path: list[int | None], weights, beats, states) -> list[int | Non
     return result
 
 
-def _pool_repeats(weights: list[list[float]], beats) -> list[list[float]]:
-    """Bars that are played again share what is heard in them, so a passage that comes back is read alike each
-    time and a passing note in one playing does not decide its chord.
+def _repeats(weights: list[list[float]], beats):
+    """Which bars repeat which: (bar bounds in beats, bar lengths, [(d, bars i that repeat bar i + d)]), or None.
 
     Bars repeat one another where the POOL_BARS bars from them sound alike, bar by bar (the mean cosine of their
     pitch classes), above the song's own POOL_QUANTILE of such likenesses (within POOL_FLOOR and POOL_CEILING):
-    a song's bars are all somewhat alike (one key, often one pattern), so only its likeliest repeats count. Each beat then adds, at
-    POOL_WEIGHT of its own weight, the mean of the same beat in its bar's repeats. Bars are compared within
-    POOL_HORIZON bars of each other only, so the work and memory grow linearly with the song."""
+    a song's bars are all somewhat alike (one key, often one pattern), so only its likeliest repeats count; bars
+    of other lengths never repeat each other. Bars are compared within POOL_HORIZON bars of each other only, so
+    the work and memory grow linearly with the song."""
     starts = [t for t, beat in enumerate(beats) if beat[2] == CHANGE_BAR]
     count = len(starts)
     if count < 2 * POOL_BARS:
-        return weights
+        return None
     bounds = np.array(starts + [len(beats)])
     lengths = np.diff(bounds)
     w = np.asarray(weights, dtype=float).reshape(-1, 12)
@@ -417,15 +420,11 @@ def _pool_repeats(weights: list[list[float]], beats) -> list[list[float]]:
         sums = np.concatenate(([0.0], np.cumsum(alike)))
         windows[d] = (sums[POOL_BARS:] - sums[:-POOL_BARS]) / POOL_BARS   # window at i: bars i..i+POOL_BARS-1
     if not windows:
-        return weights
+        return None
     every = np.concatenate(list(windows.values()))
     rank = min(len(every) - 1, int(POOL_QUANTILE * len(every)))
     limit = max(POOL_FLOOR, min(POOL_CEILING, float(np.partition(every, rank)[rank])))
-    energies = w.sum(axis=1)
-    shares = w / np.where(energies > 0, energies, 1.0)[:, None]
-    added = np.zeros_like(w)
-    mates = np.zeros(count)
-    longest = int(lengths.max())
+    pairs = []
     for d, window in windows.items():
         # Bar i repeats bar i + d if a window holding both, in the same place, is alike enough.
         best = np.full(count - d, -np.inf)
@@ -435,25 +434,68 @@ def _pool_repeats(weights: list[list[float]], beats) -> list[list[float]]:
             valid = (first >= 0) & (first < len(window))
             best[valid] = np.maximum(best[valid], window[first[valid]])
         left = np.nonzero((best >= limit) & (lengths[:-d] == lengths[d:]))[0]
-        if not len(left):
-            continue
-        right = left + d
-        mates[left] += 1
-        mates[right] += 1
-        for offset in range(longest):
+        if len(left):
+            pairs.append((d, left))
+    return bounds, lengths, pairs
+
+
+def _beat_pairs(repeats):
+    """Every pair of beats in the same place of two bars that repeat each other, both ways, as two index arrays."""
+    bounds, lengths, pairs = repeats
+    ours, theirs = [], []
+    for d, left in pairs:
+        for offset in range(int(lengths.max())):
             inside = left[lengths[left] > offset]
             if not len(inside):
                 break
             a, b = bounds[inside] + offset, bounds[inside + d] + offset
-            np.add.at(added, a, shares[b])
-            np.add.at(added, b, shares[a])
-    per_beat = np.repeat(mates, lengths)
-    paired = per_beat > 0
-    if not paired.any():
+            ours += [a, b]
+            theirs += [b, a]
+    if not ours:
+        return None
+    return np.concatenate(ours), np.concatenate(theirs)
+
+
+def _pool_repeats(weights: list[list[float]], beats) -> list[list[float]]:
+    """Bars that are played again share what is heard in them (_repeats), so a passage that comes back is read
+    alike each time and a passing note in one playing does not decide its chord: each beat adds, at POOL_WEIGHT
+    of its own weight, the mean of the same beat in its bar's repeats."""
+    repeats = _repeats(weights, beats)
+    found = None if repeats is None else _beat_pairs(repeats)
+    if found is None:
         return weights
+    ours, theirs = found
+    w = np.asarray(weights, dtype=float).reshape(-1, 12)
+    energies = w.sum(axis=1)
+    shares = w / np.where(energies > 0, energies, 1.0)[:, None]
+    added = np.zeros_like(w)
+    np.add.at(added, ours, shares[theirs])
+    mates = np.bincount(ours, minlength=len(w))
+    paired = mates > 0
     result = w.copy()
-    result[paired] += POOL_WEIGHT * energies[paired, None] * added[paired] / per_beat[paired, None]
+    result[paired] += POOL_WEIGHT * energies[paired, None] * added[paired] / mates[paired, None]
     return result.tolist()
+
+
+def _vote(path: list[int | None], weights, beats, states) -> list[int | None]:
+    """Each beat of a bar played again takes the chord that most of its playings have there, its own counting
+    VOTE_OWN votes and winning a tie: once the chords are read, a repeat read otherwise in one playing (a bar of
+    Am among playings of C) is read as the others."""
+    repeats = _repeats(weights, beats)
+    found = None if repeats is None else _beat_pairs(repeats)
+    if found is None:
+        return path
+    ours, theirs = found
+    none = len(states)
+    states_now = np.array([none if s is None else s for s in path])
+    votes = np.zeros((len(path), none + 1), dtype=np.float32)
+    np.add.at(votes, (ours, states_now[theirs]), 1.0)
+    rows = np.arange(len(path))
+    votes[rows, states_now] += VOTE_OWN
+    chosen = votes.argmax(axis=1)
+    # A tie keeps the beat's own chord
+    chosen = np.where(votes[rows, states_now] >= votes[rows, chosen], states_now, chosen)
+    return [None if s == none else int(s) for s in chosen]
 
 
 def _decode(weights, basses, beats, states, moves=None) -> list[int | None]:
@@ -1361,7 +1403,12 @@ def chart(notes, onsets: list[int], step: float, measures, tempos, ticks_per_bea
     weights, basses, moves = _profiles(notes, beats)
     states = _states(fifths, mode)
     heard = _pool_repeats(weights, beats) if metered else weights
-    path = _fill_gaps(_qualities(_decode(heard, basses, beats, states, moves), heard, beats, states), GAP_BEATS)
+    decoded = _decode(heard, basses, beats, states, moves)
+    path = _vote(decoded, heard, beats, states) if metered else decoded
+    # Where the vote changed a beat's chord, its bass belongs to the chord it replaced (C over the bass of the Am
+    # it was): it says nothing about the new chord's own bass.
+    basses = [bass if new == old else None for bass, new, old in zip(basses, path, decoded)]
+    path = _fill_gaps(_qualities(path, heard, beats, states), GAP_BEATS)
 
     tonic = tonic_of(fifths, mode)
     totals = [0.0] * 12

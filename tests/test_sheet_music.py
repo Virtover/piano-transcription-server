@@ -551,7 +551,7 @@ def test_revisions_are_told_with_the_sheet_music_and_by_the_server(api_context):
 
 # What each revision makes of the songs below. Other digests mean that the same file now gets other sheet music or
 # another chart: raise that number in sheet_music.REVISIONS, so apps offer it, and put the new digest here.
-REVISION_DIGESTS = {"score": (1, "03f66e43099220a5"), "chart": (3, "439b1765ddcb10e1")}
+REVISION_DIGESTS = {"score": (1, "03f66e43099220a5"), "chart": (4, "6f462c33ab7d20f5")}
 
 
 def test_a_changed_output_raises_its_revision():
