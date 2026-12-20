@@ -12,7 +12,9 @@ Scoring. A sheet says which chords come in which bars, not when, and a recording
 another order, repeats some, or adds a spontaneous part. So the sheet is aligned to the chart first: a Viterbi
 pass walks the sheet slot by slot (a slot is a beat of the sheet's bar) as the chart's beats go by, stepping
 one slot a beat, with a cost for waiting or skipping a slot (a tempo the sheet does not keep), and from the
-end of any section to the start of any section with a cost (another order). The sheet is tried in all twelve
+end of any section to the start of any section with a cost (another order). A recording's parts the sheet does not have
+(a spontaneous part, an improvised solo) may be left outside the sheet: such a beat earns a weak match's worth,
+and going there or back costs as a section jump does. The sheet is tried in all twelve
 transpositions (a video in another key) and at half, the same, and double the chart's beat; the best is kept.
 Accuracy is then the share of the chart's beats, from its first chord to its last, whose chord matches the
 aligned sheet's:
@@ -20,6 +22,8 @@ aligned sheet's:
   majmin root and major or minor (a seventh is major, m7 minor; sus, dim as major and minor)
   full   root and the quality as the chart names it (the sheet's 9ths and 6ths reduced to the chart's qualities)
   bass   root and the note under it (D/F#; a chord without a slash has its root there)
+Beats outside the sheet count as misses; majmin_on is majmin over the beats on the sheet only, and coverage
+their share, so a chart cannot gain by being pushed off the sheet.
 With the recording's lyrics, the alignment also rewards a beat sung where the sheet's line has words (or not sung
 where it has none), which places the sheet's sections far better.
 Sections: a chart section boundary within a bar of the aligned sheet's is a hit (F1; a section played times times
@@ -269,6 +273,10 @@ def command_parse(args) -> None:
 STAY = 0.35
 SKIP = 0.35
 JUMP = 3.0
+# A beat outside the sheet (a spontaneous part, an improvised solo the songbook leaves out) earns this, as a weak
+# match would; going there or back costs a JUMP. Its beats are left out of the "_on" accuracies and counted as
+# misses in the plain ones, so a chart cannot gain by being pushed off the sheet.
+OFF = 0.3
 # With lyrics: a beat sung where the sheet has words, or not sung where it has none, as a share of a chord match.
 SUNG_MATCH = 0.5
 # What the chart's section name is called on a sheet.
@@ -391,31 +399,42 @@ def align(chart_labels: list, song: dict, rates=(0.5, 1.0, 2.0), sung: list[bool
             vocabulary = {label: i for i, label in enumerate(set(sheet) | {_label(c, "majmin") for c in beats})}
             sheet_ids = np.array([vocabulary[label] if label is not None else -1 for label in sheet])
             n = len(frames)
-            score = np.full(n, -1e9)
-            back = np.zeros((len(beats), n), dtype=np.int32)
+            off_state = n   # the state outside the sheet
+            score = np.full(n + 1, -1e9)
+            back = np.zeros((len(beats), n + 1), dtype=np.int32)
             for t, chord in enumerate(beats):
                 label = _label(chord, "majmin")
                 match = (sheet_ids == vocabulary[label]).astype(float) if label is not None else np.zeros(n)
                 if sung is not None:
                     match += SUNG_MATCH * (slot_sung[frames] == sung[first + t])
+                match = np.r_[match, OFF]
                 if t == 0:
-                    new = np.full(n, -1e9)
+                    new = np.full(n + 1, -1e9)
                     new[starts] = 0.0
-                    back[t] = np.arange(n)
+                    new[off_state] = -JUMP
+                    back[t] = np.arange(n + 1)
                 else:
-                    step = np.r_[-1e9, score[:-1]]
-                    stay = score - STAY
-                    skip = np.r_[-1e9, -1e9, score[:-2]] - SKIP
+                    sheet_score = score[:n]
+                    step = np.r_[-1e9, sheet_score[:-1]]
+                    stay = sheet_score - STAY
+                    skip = np.r_[-1e9, -1e9, sheet_score[:-2]] - SKIP
                     choices = np.vstack([step, stay, skip])
                     which = choices.argmax(axis=0)
-                    new = choices.max(axis=0)
-                    origin = np.arange(n) - np.array([1, 0, 2])[which]
-                    # From the end of any section to the start of any section.
-                    end_best = ends[score[ends].argmax()]
-                    jump = score[end_best] - JUMP
+                    new = np.r_[choices.max(axis=0), -1e9]
+                    origin = np.r_[np.arange(n) - np.array([1, 0, 2])[which], off_state]
+                    # From the end of any section, or from outside the sheet, to the start of any section.
+                    end_best = ends[sheet_score[ends].argmax()]
+                    source = off_state if score[off_state] > score[end_best] else end_best
+                    jump = score[source] - JUMP
                     better = jump > new[starts]
                     new[starts[better]] = jump
-                    origin[starts[better]] = end_best
+                    origin[starts[better]] = source
+                    # Outside the sheet: staying there, or leaving the sheet from anywhere.
+                    leave = int(sheet_score.argmax())
+                    if score[off_state] >= sheet_score[leave] - JUMP:
+                        new[off_state], origin[off_state] = score[off_state], off_state
+                    else:
+                        new[off_state], origin[off_state] = sheet_score[leave] - JUMP, leave
                     back[t] = origin
                 score = new + match
             total = float(score.max())
@@ -475,12 +494,15 @@ def score_chart(score, song: dict, lyric_lines=None) -> dict:
     result = {"metered": chart["metered"], "beats": len(path), "shift": shift, "rate": alignment["rate"]}
     if not path:
         return result
+    on_sheet = [t for t, frame in enumerate(path) if frame < len(frames)]
+    result["coverage"] = len(on_sheet) / len(path)
     for kind in ("root", "majmin", "full", "bass"):
-        hits = sum(1 for t, frame in enumerate(path)
-                   if labels[first + t] is not None and _label(labels[first + t], kind) == _label(slots[frames[frame]], kind, shift))
+        hits = sum(1 for t in on_sheet
+                   if labels[first + t] is not None and _label(labels[first + t], kind) == _label(slots[frames[path[t]]], kind, shift))
         result[kind] = hits / len(path)
-    # Sections, in beats of the aligned span.
-    sheet_instance = [instance[frames[frame]] for frame in path]
+        result[kind + "_on"] = hits / max(1, len(on_sheet))
+    # Sections, in beats of the aligned span; outside the sheet is an instance of its own.
+    sheet_instance = [instance[frames[frame]] if frame < len(frames) else -1 for frame in path]
     truth = [t for t in range(1, len(path)) if sheet_instance[t] != sheet_instance[t - 1]]
     tolerance = per_bar if chart["metered"] else 4
     if chart["metered"]:
@@ -504,10 +526,10 @@ def score_chart(score, song: dict, lyric_lines=None) -> dict:
             end = bisect.bisect_left(beat_starts, measure_starts[section["end"] - 1] + score.measures[section["end"] - 1].length) - first
             for t in range(max(0, begin), min(len(path), end)):
                 name_at[t] = section["name"]
-        result["names"] = sum(1 for t in range(len(path)) if name_at[t] == names[sheet_instance[t]]) / len(path)
+        result["names"] = sum(1 for t in on_sheet if name_at[t] == names[sheet_instance[t]]) / max(1, len(on_sheet))
     # Lines: where the sheet's lyric lines start, against the chart's lines.
     if chart.get("line_lyrics") is not None or (not chart["metered"] and chart.get("lines")):
-        sheet_slot = [frames[frame] for frame in path]
+        sheet_slot = [frames[frame] if frame < len(frames) else -1 for frame in path]
         starts = set(line_starts)
         truth_lines = [t for t in range(1, len(path)) if sheet_slot[t] in starts and sheet_slot[t - 1] != sheet_slot[t]]
         if chart["metered"]:
@@ -572,7 +594,7 @@ def command_score(args) -> None:
             if not group:
                 continue
             line = f"{name:>14} {'held-out' if held else 'tuning':8} n={len(group):2d}"
-            for key in ("root", "majmin", "full", "bass", "sections_f1", "names", "lines_f1"):
+            for key in ("root", "majmin", "full", "bass", "majmin_on", "coverage", "sections_f1", "names", "lines_f1"):
                 values = [r[key] for r in group if key in r]
                 if values:
                     line += f" {key}={sum(values) / len(values):.3f}"
@@ -587,7 +609,7 @@ def _format(row: dict) -> str:
         return f"{row['id']} {row['file']:>14} no chart"
     parts = [f"{row['id']} {row['file']:>14} {'M' if row['metered'] else 'U'}{'*' if row['held_out'] else ' '}",
              f"root={row['root']:.2f} mm={row['majmin']:.2f} full={row['full']:.2f} bass={row['bass']:.2f}",
-             f"sec={row['sections_f1']:.2f}/{row['sections']}"]
+             f"on={row['majmin_on']:.2f} cov={row['coverage']:.2f}", f"sec={row['sections_f1']:.2f}/{row['sections']}"]
     if "names" in row:
         parts.append(f"names={row['names']:.2f}")
     if "lines_f1" in row:

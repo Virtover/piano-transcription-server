@@ -88,7 +88,7 @@ POOL_BARS = 4
 POOL_QUANTILE = 0.9
 POOL_FLOOR = 0.5
 POOL_CEILING = 0.9
-POOL_WEIGHT = 2.0
+POOL_WEIGHT = 2.5
 POOL_HORIZON = 256
 # A beat's own chord counts this many votes against its repeats' (_vote; a tie keeps it): enough repeats outvote a
 # passing note, one repeat played otherwise never changes a chord struck on one beat (a turnaround).
@@ -97,7 +97,7 @@ VOTE_OWN = 3.0
 BASS_ROOT = 0.3
 BASS_TONE = 0.08
 # A chord of the key's scale is likelier than one outside it.
-DIATONIC = 0.12
+DIATONIC = 0.2
 # The cost of a change on the bar's first beat, on its middle, and on another beat. A chord sheet changes
 # chords by the bar or half bar; a change on another beat must be clear.
 CHANGE_BAR = 0.5

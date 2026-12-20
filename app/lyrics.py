@@ -128,30 +128,29 @@ def _base(language: str) -> str:
 
 
 def choose_track(info: dict[str, Any]) -> CaptionTrack | None:
-    """The track to take lyrics from, from yt-dlp's info: the uploader's
-    track in the video's language, else the first of the uploader's tracks
-    by code; only without any, the automatic track of the video's language
-    (on YouTube, <language>-orig). Deterministic for the same info."""
+    """The track to take lyrics from, from yt-dlp's info, in the language
+    sung: the video's own, else the one its only original automatic track
+    (on YouTube, <language>-orig) was recognised in. The uploader's track
+    in that language, else the automatic one. An uploader's track in
+    another language is a translation, not the words sung: never chosen
+    while the sung language is known, and with it unknown only when it is
+    the uploader's only track. Deterministic for the same info."""
     language = info.get("language") if isinstance(info.get("language"), str) else None
     manual = _vtt_tracks(info.get("subtitles"))
-    if manual:
-        names = sorted(manual)
-        if language:
-            exact = [name for name in names if name.lower() == language.lower()]
-            same = [name for name in names if _base(name) == _base(language)]
-            names = exact + same + names
-        return CaptionTrack(names[0])
     automatic = _vtt_tracks(info.get("automatic_captions"))
-    if not automatic:
-        return None
-    if language:
-        for name in (language + ORIGINAL_SUFFIX, language):
-            if name in automatic:
-                return CaptionTrack(name, automatic=True)
-        return None
-    # The spoken language unknown: only an original track says which it is.
     originals = sorted(name for name in automatic if name.endswith(ORIGINAL_SUFFIX))
-    return CaptionTrack(originals[0], automatic=True) if len(originals) == 1 else None
+    sung = language or (originals[0][:-len(ORIGINAL_SUFFIX)] if len(originals) == 1 else None)
+    if sung is None:
+        return CaptionTrack(next(iter(manual))) if len(manual) == 1 else None
+    names = sorted(manual)
+    exact = [name for name in names if name.lower() == sung.lower()]
+    same = [name for name in names if _base(name) == _base(sung)]
+    if exact or same:
+        return CaptionTrack((exact + same)[0])
+    for name in (sung + ORIGINAL_SUFFIX, sung):
+        if name in automatic:
+            return CaptionTrack(name, automatic=True)
+    return None
 
 
 def slim_tracks(info: dict[str, Any]) -> dict[str, Any]:

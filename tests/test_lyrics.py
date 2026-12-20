@@ -118,10 +118,23 @@ def test_the_uploaders_track_in_the_videos_language_comes_first():
         "automatic_captions": {"pl-orig": track("vtt"), "pl": track("vtt")},
     }
     assert choose_track(info) == CaptionTrack("pl-PL")
-    # Without the video's language: the first by code, never automatic ones.
-    assert choose_track({**info, "language": None}) == CaptionTrack("en")
+    # Without the video's language, the original automatic track tells the language sung.
+    assert choose_track({**info, "language": None}) == CaptionTrack("pl-PL")
     # A track without VTT, or with an invalid code, is not chosen.
     assert choose_track({"subtitles": {"de": track("srv3"), "x" * 40: track("vtt"), "../a": track("vtt")}}) is None
+
+
+def test_an_uploaders_translation_is_not_the_words_sung():
+    # A Polish song whose uploader gave only other languages (Afrikaans first by code): the automatic Polish.
+    info = {"subtitles": {"af": track("vtt"), "en": track("vtt")},
+            "automatic_captions": {"pl-orig": track("vtt"), "af": track("vtt")}}
+    assert choose_track(info) == CaptionTrack("pl-orig", True)
+    assert choose_track({**info, "language": "pl"}) == CaptionTrack("pl-orig", True)
+    # Nothing in the language sung: no lyrics rather than a translation.
+    assert choose_track({"language": "pl", "subtitles": {"pt-BR": track("vtt")}}) is None
+    # The language sung unknown: an uploader's only track is taken, one of several is not guessed.
+    assert choose_track({"subtitles": {"pt-BR": track("vtt")}}) == CaptionTrack("pt-BR")
+    assert choose_track({"subtitles": {"af": track("vtt"), "pl": track("vtt")}}) is None
 
 
 def test_automatic_captions_only_without_the_uploaders():
