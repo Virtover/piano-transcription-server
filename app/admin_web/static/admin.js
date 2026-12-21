@@ -9,7 +9,7 @@ const modalRoot = document.getElementById("modal-root");
 const SVG_NS = document.querySelector(".adm-nav svg").namespaceURI;
 const REFRESH_SECONDS = 30;
 // Changes that need a reason; the server checks this too.
-const REASON_REQUIRED = new Set(["job.cancel", "user.credit", "users.credit_all", "users.credit_all_undo", "user.developer", "limits.block"]);
+const REASON_REQUIRED = new Set(["job.cancel", "user.credit", "users.credit_all", "users.credit_all_undo", "user.developer", "user.grant", "limits.block"]);
 const STATUS_KIND = {
   queued: "info", processing: "busy", completed: "good", failed: "bad",
   cancelled: "quiet", preparing: "quiet", uploading: "quiet",
@@ -492,6 +492,14 @@ function planSummary(action, plan) {
       facts([["Account", plan.email || plan.user_id],
         ["Jobs", plan.developer ? "never charged; the balance stays as it is" : "charged from the balance again"]]));
   }
+  if (action === "user.grant") {
+    const now = plan.now, grant = plan.grant;
+    const label = (g) => (g ? `${g.title || "no title"}${g.unlimited ? " · unlimited" : ""}` : "nothing");
+    return el("div", { class: "change-summary" },
+      el("div", { class: "delta" }, label(now), el("span", { class: "arrow", text: "→" }), label(grant)),
+      facts([["Account", plan.email], ["Shown with", grant ? grant.shown_reason || "–" : "–"],
+        ["Jobs", grant && grant.unlimited ? "never charged; the longest video any plan allows" : "charged as their plan says"]]));
+  }
   if (action === "announce.add") {
     return el("div", { class: "change-summary" },
       plan.replaces ? alertBox("warn", `Replaces the announcement ${plan.id}`) : null,
@@ -824,6 +832,9 @@ async function openUser(who) {
         after: () => openUser(account.user_id),
       })));
   }
+  if (canChange("user.grant")) {
+    actions.push(qbtn(account.grant ? "Change title" : "Give title", "c-violet", () => grantDialog(account)));
+  }
   if (account.blocked && canChange("limits.unblock")) {
     actions.push(qbtn("Unblock", "c-green", () => change("limits.unblock", { user: account.user_id }, { title: `Unblock ${name}`, after: () => openUser(account.user_id) })));
   } else if (!account.blocked && canChange("limits.block")) {
@@ -834,6 +845,7 @@ async function openUser(who) {
       el("div", { class: "profile" }, el("div", { class: "avatar", text: (name || "?").charAt(0) }),
         el("div", {}, el("h1", { text: name }), el("p", { text: account.user_id }))),
       el("div", { class: "adm-head-right" }, account.developer ? badge("developer", "violet") : null,
+        account.grant ? badge(account.grant.title || "unlimited", "violet") : null,
         account.blocked ? badge("blocked", "bad") : badge("active", "good"), el("div", { class: "chips" }, actions))),
     account.developer ? alertBox("info", "A developer's account: their jobs are never charged. The balance below stays as it is.") : null,
     account.blocked ? alertBox("error", `Blocked${account.blocked.expires_in ? ` for ${span(account.blocked.expires_in)} more` : ""}: ${account.blocked.reason || "no reason given"}`) : null,
@@ -866,6 +878,29 @@ async function openUser(who) {
       { label: "Length", num: true, render: (row) => span(row.duration_seconds) },
       { label: "Cost", num: true, render: (row) => fmt(row.cost_minutes) },
     ], account.jobs, { onRow: (row) => openJob(row.job_id), empty: "No jobs", emptyIcon: "jobs" })));
+}
+
+// A title the apps show on the account's balance, the reason shown with it, and unlimited transcriptions.
+function grantDialog(account) {
+  const grant = account.grant || {};
+  const title = input({ type: "text", maxlength: "24", placeholder: "Unlimited", value: grant.title || "" });
+  const shown = input({ type: "text", maxlength: "280", placeholder: "Thank you for helping test Piano Weave", value: grant.shown_reason || "" });
+  const unlimited = el("input", { type: "checkbox", checked: grant.unlimited !== undefined ? Boolean(grant.unlimited) : true });
+  const name = account.email || account.user_id;
+  const modal = openModal({ title: `Title of ${name}`, subtitle: "Shown on their balance in the app, with the reason, on any server" });
+  const message = el("div");
+  modal.body.append(field("Title", title, "At most 24 characters"), field("Reason shown to them", shown, "Optional; a warm line"),
+    el("div", { class: "pw-field check-field" }, el("label", { class: "pw-check" }, unlimited, "Unlimited transcriptions"),
+      el("span", { class: "pw-hint", text: "Jobs never charged; videos as long as any plan allows" })), message);
+  const send = (off) => {
+    if (!off && !title.value.trim() && !unlimited.checked) { fill(message, errorBox(new Error("Give a title, unlimited transcriptions, or both"))); return; }
+    modal.close();
+    change("user.grant", { user: account.email || account.user_id, title: title.value, shown_reason: shown.value, unlimited: unlimited.checked, off },
+      { title: off ? `End the title of ${name}` : `Give ${name} a title`, after: () => openUser(account.user_id) });
+  };
+  modal.foot.append(el("button", { type: "button", class: "btn", text: "Cancel", onclick: modal.close }));
+  if (account.grant) modal.foot.append(el("button", { type: "button", class: "btn", text: "End it", onclick: () => send(true) }));
+  modal.foot.append(el("button", { type: "button", class: "btn gold", text: "Next", onclick: () => send(false) }));
 }
 
 function creditDialog(account) {

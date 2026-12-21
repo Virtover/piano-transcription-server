@@ -107,6 +107,16 @@ def _developer(args: dict) -> dict:
     return {"user": _text(args, "user"), "developer": developer}
 
 
+def _account_grant(args: dict) -> dict:
+    off = args.get("off", False)
+    unlimited = args.get("unlimited", False)
+    if not isinstance(off, bool) or not isinstance(unlimited, bool):
+        raise AdminError("off and unlimited must be true or false")
+    return {"user": _text(args, "user"), "off": off, "unlimited": unlimited,
+            "title": _text(args, "title", required=False, length=users.TITLE_LENGTH),
+            "shown_reason": _text(args, "shown_reason", required=False, length=users.SHOWN_REASON_LENGTH)}
+
+
 def _block(args: dict) -> dict:
     return {"user": _text(args, "user"), "for": _duration(args)}
 
@@ -277,6 +287,15 @@ ACTIONS: dict[str, Action] = {
         _developer,
         lambda args: users.developer_plan(args["user"], args["developer"]),
         lambda args, actor, reason: users.set_developer(args["user"], args["developer"], actor, reason),
+        reason_required=True,
+    ),
+    "user.grant": Action(
+        "Give an account a title and unlimited transcriptions",
+        _account_grant,
+        lambda args: users.grant_plan(args["user"], args["title"], args["shown_reason"], args["unlimited"], args["off"]),
+        lambda args, actor, reason: users.set_grant(
+            args["user"], args["title"], args["shown_reason"], args["unlimited"], actor, reason, args["off"]
+        ),
         reason_required=True,
     ),
     "limits.pause": Action(

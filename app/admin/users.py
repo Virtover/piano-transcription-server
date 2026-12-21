@@ -2,6 +2,8 @@
 developer accounts, and account deletion. `users find`: accounts by part of
 their email. `users credit-all`: minutes for every account."""
 
+import re
+import unicodedata
 import uuid
 
 from app import controls
@@ -64,6 +66,8 @@ def account(who: str) -> dict:
         "available_minutes": user["minutes"] + user["monthly_minutes"] - held,
         # Jobs of a developer's account are never charged.
         "developer": bool(user.get("developer")),
+        # A title and unlimited transcriptions an administrator gave (grant).
+        "grant": tasks.billing.account_grant(user["email"]),
         "free_minutes": free,
         # The plan whose period runs now; its minutes are the monthly ones.
         **billing.subscription_status(user_id),
@@ -214,6 +218,73 @@ def set_developer(who: str, developer: bool, actor: str, reason: str | None = No
     return plan
 
 
+TITLE_LENGTH = 24
+SHOWN_REASON_LENGTH = 280
+EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _shown_text(value: str | None, name: str, length: int) -> str | None:
+    """A title or its reason as the app shows it: one line of at most length
+    characters, without control characters."""
+    value = " ".join((value or "").split()) or None
+    if value is None:
+        return None
+    if len(value) > length:
+        raise AdminError(f"The {name} can be at most {length} characters")
+    if any(unicodedata.category(c).startswith("C") for c in value):
+        raise AdminError(f"The {name} cannot hold control characters")
+    return value
+
+
+def grant_email(who: str) -> str:
+    """The email address a grant is kept under: a billed account's, or the
+    address itself, which may have no account yet (or be on a server
+    without billing)."""
+    who = who.strip()
+    if billing_enabled():
+        try:
+            user = find_user(who)
+            if user.get("email"):
+                return user["email"]
+        except AdminError:
+            pass
+    if not EMAIL.match(who):
+        raise AdminError(f"{who} is not an account here nor an email address")
+    return who.lower()
+
+
+def grant_plan(who: str, title: str | None, shown_reason: str | None, unlimited: bool, off: bool = False) -> dict:
+    """What giving the account a title, its reason, and unlimited
+    transcriptions, or ending that, changes."""
+    email = grant_email(who)
+    now = tasks.billing.account_grant(email)
+    if off:
+        if now is None:
+            raise AdminError(f"{email} has no title nor unlimited transcriptions")
+        return {"email": email, "now": now, "grant": None}
+    title = _shown_text(title, "title", TITLE_LENGTH)
+    shown_reason = _shown_text(shown_reason, "shown reason", SHOWN_REASON_LENGTH)
+    if title is None and not unlimited:
+        raise AdminError("Give a title, unlimited transcriptions, or both")
+    grant = {"title": title, "shown_reason": shown_reason, "unlimited": bool(unlimited)}
+    return {"email": email, "now": now, "grant": grant}
+
+
+def set_grant(who: str, title: str | None, shown_reason: str | None, unlimited: bool, actor: str,
+              reason: str | None = None, off: bool = False) -> dict:
+    """Give the account a title the apps show on its balance, the reason
+    shown with it, and unlimited transcriptions (its jobs never charged, the
+    longest video any plan allows), or end that; with the audit entry."""
+    reason = check_reason(reason, required=True)
+    plan = grant_plan(who, title, shown_reason, unlimited, off)
+    if off:
+        tasks.billing.end_account_grant(plan["email"], actor, reason)
+    else:
+        grant = plan["grant"]
+        tasks.billing.set_account_grant(plan["email"], grant["title"], grant["shown_reason"], grant["unlimited"], actor, reason)
+    return plan
+
+
 def delete_plan(who: str) -> dict:
     user = find_user(who)
     return {"user_id": user["user_id"], "email": user["email"], "minutes": user["minutes"]}
@@ -242,6 +313,11 @@ def run_show(args) -> None:
     print(f"  email: {data['email'] or '-'}")
     if data["developer"]:
         print("  DEVELOPER: jobs are never charged")
+    if data["grant"]:
+        grant = data["grant"]
+        print(f"  TITLE: {grant['title'] or '(none)'}"
+              + (f" ({grant['shown_reason']})" if grant["shown_reason"] else "")
+              + ("; UNLIMITED transcriptions: jobs are never charged" if grant["unlimited"] else ""))
     print(
         f"  balance: {data['minutes']} paid and {data['monthly_minutes']} monthly minutes, "
         f"{data['reserved_minutes']} reserved by running jobs, {data['available_minutes']} available"
@@ -395,6 +471,29 @@ def run_grants(args) -> None:
         [[when(row["at"]), row["grant_id"], row.get("minutes", "?"), row.get("accounts", "?"), row["actor"],
           when(row["undone_at"]) if row["undone_at"] else "-"] for row in rows],
     ))
+
+
+def run_grant(args) -> None:
+    ask_reason(args)
+    off = args.state == "off"
+    plan = grant_plan(args.user, args.title, args.shown_reason, args.unlimited, off)
+    label = plan["email"]
+    if off:
+        say(args, f"{label}: the title and unlimited transcriptions end; their jobs are charged as their plan says.")
+        question = f"End what {label} was given?"
+    else:
+        grant = plan["grant"]
+        say(args, f"{label}: title {grant['title'] or '(none)'}"
+                  + (f", shown with: {grant['shown_reason']}" if grant["shown_reason"] else "")
+                  + ("; unlimited transcriptions: jobs never charged, the longest video any plan allows"
+                     if grant["unlimited"] else "; jobs charged as before"))
+        question = f"Give {label} this?"
+    if not proceed(args, plan, question):
+        return
+    set_grant(args.user, args.title, args.shown_reason, args.unlimited, args.by, args.reason, off)
+    text = f"{label} has no title now" if off else f"{label} has the title {plan['grant']['title'] or '(none)'}"
+    undo = ["user", label, "grant", "off", "--reason", "<why>"] if not off else None
+    finish(args, plan, text, undo)
 
 
 def run_developer(args) -> None:

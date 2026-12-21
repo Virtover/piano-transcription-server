@@ -21,6 +21,9 @@ def test_none_provider_exposes_balance_and_rejects_google_play(api_context):
         "unlimited": False,
         "unlimited_heavy_use": False,
         "max_video_length_minutes": 20.0,
+        "title": None,
+        "title_reason": None,
+        "granted_unlimited": False,
     }
 
     response = client.post(

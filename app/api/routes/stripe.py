@@ -116,7 +116,7 @@ def checkout_status(request: CheckoutStatusRequest, user: AuthenticatedUser = De
         raise HTTPException(status_code=404, detail="Unknown checkout")
     status, credited = result
     return CheckoutStatusResponse(
-        status=status, credited_minutes=credited, balance=billing_routes.balance_of(user.user_id)
+        status=status, credited_minutes=credited, balance=billing_routes.balance_of(user.user_id, user.email)
     )
 
 
@@ -138,7 +138,7 @@ def cancel(user: AuthenticatedUser = Depends(buyer)) -> RenewalResponse:
     """End the running plan with its period, and drop a change waiting for
     the renewal. Safe to repeat."""
     asked(lambda: stripe_billing.change_renewal(billing_routes.billing, user.user_id, user.email, cancel=True))
-    return RenewalResponse(balance=billing_routes.balance_of(user.user_id))
+    return RenewalResponse(balance=billing_routes.balance_of(user.user_id, user.email))
 
 
 @router.post("/keep")
@@ -146,7 +146,7 @@ def keep(user: AuthenticatedUser = Depends(buyer)) -> RenewalResponse:
     """Let the running plan renew as it is, undoing a cancellation or a
     change waiting for the renewal. Safe to repeat."""
     asked(lambda: stripe_billing.change_renewal(billing_routes.billing, user.user_id, user.email, cancel=False))
-    return RenewalResponse(balance=billing_routes.balance_of(user.user_id))
+    return RenewalResponse(balance=billing_routes.balance_of(user.user_id, user.email))
 
 
 # Where Stripe sends the browser after a checkout. It knows and gives

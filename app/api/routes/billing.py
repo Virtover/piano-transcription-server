@@ -238,6 +238,12 @@ class BalanceResponse(BaseModel):
     # one at a time.
     unlimited: bool = False
     unlimited_heavy_use: bool = False
+    # What an administrator gave the account (python -m app.admin user ...
+    # grant): a title apps show on its balance, the reason shown with it,
+    # and unlimited transcriptions, whose jobs are never charged.
+    title: str | None = None
+    title_reason: str | None = None
+    granted_unlimited: bool = False
     # The longest video this user may submit now, with their plan; None for
     # no limit.
     max_video_length_minutes: float | None = None
@@ -458,6 +464,12 @@ def max_video_minutes(user_id: str | None) -> float | None:
         plan.max_video_length_minutes for plan in settings.billing.subscriptions.values()
     ):
         return general
+    if billing.never_charged(user_id):
+        # A developer, or an account given unlimited transcriptions, has the
+        # longest limit any plan gives.
+        return max(
+            (plan_video_minutes(product_id) or 0 for product_id in settings.billing.subscriptions), default=0
+        ) or general
     subscription = billing.subscription_status(user_id)["subscription"]
     return plan_video_minutes(subscription["product_id"] if subscription else None) or general
 
@@ -563,10 +575,19 @@ def balance(user: AuthenticatedUser | None = Depends(current_user)) -> BalanceRe
     email = user.email if user else None
     if settings.billing.enabled:
         billing.renew_monthly_minutes(user_id, email)
-    return balance_of(user_id)
+    return balance_of(user_id, email)
 
 
-def balance_of(user_id: str) -> BalanceResponse:
+def account_title(email: str | None) -> dict:
+    """The title, its reason, and unlimited transcriptions an administrator
+    gave the account of this email address, as the API answers them."""
+    grant = billing.account_grant(email)
+    if grant is None:
+        return {"title": None, "title_reason": None, "granted_unlimited": False}
+    return {"title": grant["title"], "title_reason": grant["shown_reason"], "granted_unlimited": bool(grant["unlimited"])}
+
+
+def balance_of(user_id: str, email: str | None = None) -> BalanceResponse:
     status = billing.subscription_status(user_id)
     subscription = status["subscription"]
     return BalanceResponse(
@@ -584,6 +605,7 @@ def balance_of(user_id: str) -> BalanceResponse:
         ),
         unlimited=status["unlimited"],
         unlimited_heavy_use=status["unlimited_heavy_use"],
+        **account_title(email),
     )
 
 
@@ -841,5 +863,5 @@ def verify_google_subscription(
         status=result["status"],
         granted_minutes=result["minutes"],
         acknowledged=acknowledged,
-        balance=balance_of(user.user_id),
+        balance=balance_of(user.user_id, user.email),
     )

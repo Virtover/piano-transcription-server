@@ -237,6 +237,21 @@ def _fetch_token_info(token: str, allowed_client_ids: set[str]) -> dict[str, Any
     return info
 
 
+def signed_in_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+) -> AuthenticatedUser | None:
+    """The Google account a request signs in with, also on a server without
+    billing, where nothing else asks; None without one, or while Google
+    sign-in is not set up. A token given must be valid."""
+    if credentials is None or credentials.scheme.lower() != "bearer" or not google_allowed_client_ids():
+        return None
+    info = verify_google_access_token(credentials.credentials)
+    email = info.get("email")
+    if not isinstance(email, str) or not email.strip():
+        raise HTTPException(status_code=401, detail="Google authentication token has no email")
+    return AuthenticatedUser(user_id=str(info["sub"]), email=email.strip().lower())
+
+
 def current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ) -> AuthenticatedUser | None:

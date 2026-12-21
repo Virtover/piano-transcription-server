@@ -336,7 +336,7 @@ def give_back_place(job_id: str, user_id: str) -> None:
 def ensure_minimum_balance(user: AuthenticatedUser | None) -> None:
     """Refuse a user who could not pay for even the shortest job, before
     their upload is read."""
-    if user is None or billing.is_developer(user.user_id):
+    if user is None or billing.never_charged(user.user_id):
         return
     billing.renew_monthly_minutes(user.user_id, user.email)
     required = transcription_cost(0)

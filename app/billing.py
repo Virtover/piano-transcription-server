@@ -1,4 +1,5 @@
 import hashlib
+import json
 import math
 import os
 import sqlite3
@@ -216,6 +217,15 @@ class Billing:
                     CREATE TABLE IF NOT EXISTS stripe_products (stripe_product TEXT PRIMARY KEY, product_id TEXT NOT NULL);
                     -- Events handled, so that a repeat, by webhook or sync, does nothing.
                     CREATE TABLE IF NOT EXISTS stripe_events (event_id TEXT PRIMARY KEY, at BIGINT NOT NULL);
+                    -- Added with account titles: what an administrator gave the
+                    -- account of an email address (it may have no account yet,
+                    -- or be on a server without billing): a title the app shows
+                    -- on its balance, the reason shown with it, and whether its
+                    -- jobs are never charged.
+                    CREATE TABLE IF NOT EXISTS account_grants (
+                        email TEXT PRIMARY KEY, title TEXT, shown_reason TEXT,
+                        unlimited INTEGER NOT NULL DEFAULT 0, granted_at BIGINT NOT NULL, granted_by TEXT NOT NULL
+                    );
                     INSERT INTO billing_state (key, value) VALUES ('minute_ledger_since', '{ledger_since}')
                     ON CONFLICT (key) DO NOTHING
                     ;
@@ -384,6 +394,14 @@ class Billing:
                 CREATE INDEX IF NOT EXISTS stripe_customers_user_index ON stripe_customers (user_id);
                 CREATE TABLE IF NOT EXISTS stripe_products (stripe_product TEXT PRIMARY KEY, product_id TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS stripe_events (event_id TEXT PRIMARY KEY, at INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS account_grants (
+                    email TEXT PRIMARY KEY,
+                    title TEXT,
+                    shown_reason TEXT,
+                    unlimited INTEGER NOT NULL DEFAULT 0,
+                    granted_at INTEGER NOT NULL,
+                    granted_by TEXT NOT NULL
+                );
                 """
             )
             columns = {row[1] for row in connection.execute("PRAGMA table_info(users)")}
@@ -612,8 +630,9 @@ class Billing:
             ).fetchone()
             held = _held(connection, user_id)
             available = user["minutes"] + user["monthly_minutes"] - held["total"]
-            if user["developer"]:
-                # A developer's jobs hold and cost nothing: without a
+            if user["developer"] or _granted_unlimited(connection, user_id):
+                # A developer's jobs, and those of an account given unlimited
+                # transcriptions, hold and cost nothing: without a
                 # reservation, settling and releasing them change nothing.
                 return int(available)
             period = _current_period(connection, user_id)
@@ -1328,6 +1347,58 @@ class Billing:
             ).fetchone()
         return bool(user and user["developer"])
 
+    def never_charged(self, user_id: str | None) -> bool:
+        """Whether the account's jobs are never charged: a developer's, or one
+        an administrator gave unlimited transcriptions."""
+        if not settings.billing.enabled or not user_id:
+            return False
+        with closing(self._connect()) as connection:
+            user = connection.execute("SELECT developer FROM users WHERE user_id = ?", (user_id,)).fetchone()
+            return bool(user and (user["developer"] or _granted_unlimited(connection, user_id)))
+
+    def account_grant(self, email: str | None) -> dict | None:
+        """What an administrator gave the account of this email address: its
+        title, the reason shown with it, and whether its jobs are never
+        charged; None for nothing."""
+        if not email:
+            return None
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT email, title, shown_reason, unlimited, granted_at, granted_by FROM account_grants WHERE email = ?",
+                (email.strip().lower(),),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def set_account_grant(
+        self, email: str, title: str | None, shown_reason: str | None, unlimited: bool, actor: str, reason: str | None
+    ) -> None:
+        """Give the account of this email address a title, the reason shown
+        with it, and unlimited transcriptions or not, replacing what it had,
+        with the audit entry in the same transaction."""
+        email = email.strip().lower()
+        with self._connect() as connection:
+            self._begin_write(connection)
+            connection.execute(
+                "INSERT INTO account_grants (email, title, shown_reason, unlimited, granted_at, granted_by) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (email) DO UPDATE SET title = excluded.title, "
+                "shown_reason = excluded.shown_reason, unlimited = excluded.unlimited, "
+                "granted_at = excluded.granted_at, granted_by = excluded.granted_by",
+                (email, title, shown_reason, int(unlimited), int(time.time()), actor),
+            )
+            detail = json.dumps({"title": title, "unlimited": unlimited}, ensure_ascii=False)
+            _log_admin_action(connection, actor, "user.grant", email, detail, reason)
+
+    def end_account_grant(self, email: str, actor: str, reason: str | None) -> bool:
+        """End what the account of this email address was given. Returns
+        whether it had anything."""
+        email = email.strip().lower()
+        with self._connect() as connection:
+            self._begin_write(connection)
+            ended = connection.execute("DELETE FROM account_grants WHERE email = ?", (email,)).rowcount
+            if ended:
+                _log_admin_action(connection, actor, "user.grant", email, "off", reason)
+            return bool(ended)
+
     def set_developer(self, user_id: str, developer: bool, actor: str, reason: str | None = None) -> bool:
         """Make the account a developer's, or end that, with its audit entry
         in the same transaction. Returns whether anything changed."""
@@ -1565,6 +1636,10 @@ class Billing:
                 "SELECT free_grant_at FROM users WHERE user_id = ?",
                 (user_id,),
             ).fetchone()
+            # What an administrator gave the account ends with it.
+            connection.execute(
+                "DELETE FROM account_grants WHERE email = (SELECT email FROM users WHERE user_id = ?)", (user_id,)
+            )
             connection.execute("DELETE FROM users WHERE user_id = ?", (user_id,))
             connection.execute("DELETE FROM transcription_reservations WHERE user_id = ?", (user_id,))
             connection.execute("DELETE FROM job_diagnostics WHERE user_id = ?", (user_id,))
@@ -1851,6 +1926,14 @@ def _sync_admin_web_roles(connection) -> None:
                 connection.execute(
                     sql.SQL("GRANT USAGE ON SEQUENCE {} TO {}").format(sql.Identifier(f"{table}_id_seq"), name)
                 )
+
+
+def _granted_unlimited(connection, user_id: str) -> bool:
+    """Whether an administrator gave the account unlimited transcriptions."""
+    return connection.execute(
+        "SELECT 1 FROM account_grants g JOIN users u ON u.email = g.email WHERE u.user_id = ? AND g.unlimited = 1",
+        (user_id,),
+    ).fetchone() is not None
 
 
 def _log_admin_action(

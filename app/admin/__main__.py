@@ -96,6 +96,17 @@ def parser() -> argparse.ArgumentParser:
     )
     command.add_argument("state", choices=["on", "off"])
     command.set_defaults(run=users.run_developer)
+    command = user_actions.add_parser(
+        "grant", parents=[changes, asks],
+        help="give the account (or an email address without one) a title the apps show on its balance, "
+             "and unlimited transcriptions; or end that with off",
+    )
+    command.add_argument("state", nargs="?", choices=["on", "off"], default="on")
+    command.add_argument("--title", help=f"shown on the balance, at most {users.TITLE_LENGTH} characters, such as Unlimited")
+    command.add_argument("--shown-reason", help="why it was given, shown to the user with the title")
+    command.add_argument("--unlimited", action="store_true",
+                         help="jobs never charged, and the longest video any plan allows")
+    command.set_defaults(run=users.run_grant)
     command = user_actions.add_parser("delete", parents=[changes, asks], help="delete the account and its data")
     command.set_defaults(run=users.run_delete)
 
