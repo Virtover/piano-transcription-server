@@ -8,7 +8,10 @@ Chords: each beat gets the pitch classes sounding in it, weighed by how long
 they sound there (a held note fades over the next beats), and the lowest
 note sounding, the bass. Every chord of CHORDS on every root is scored
 against them (the cosine of the beat's pitch classes with the chord's tones,
-so a chord with tones that do not sound fits less: C E G is C, not Am7), and a
+so a chord with tones that do not sound fits less: C E G is C, not Am7). On
+bars, half of each fit is a small learned model's instead (app.chord_model,
+trained on hundreds of songs: what musicians call a beat's chord despite
+voicings and passing notes). A
 Viterbi pass picks the sequence that fits best with a
 cost for every change, higher off the strong beats: melody notes and passing
 tones average out over a chord's beats instead of changing it. A change
@@ -59,6 +62,8 @@ import statistics
 
 import numpy as np
 
+from app import chord_model
+
 # Krumhansl and Kessler's key profiles, from the tonic up.
 MAJOR_PROFILE = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
 MINOR_PROFILE = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
@@ -83,6 +88,10 @@ CHORDS = [
 # COSINE_FLOOR), less the chord's cost. Tuned on real recordings (scripts/chord_eval.py).
 COSINE_SCALE = 1.5
 COSINE_FLOOR = 0.4
+# The learned model's share of each fit (app.chord_model), and its log-probabilities' scale: tested on songs the
+# model was not trained on (four-fold, scripts/train_chord_model.py).
+MODEL_SHARE = 0.5
+MODEL_SCALE = 0.5
 # Bars played again share what is heard in them (_pool_repeats): windows of POOL_BARS bars alike above the song's
 # POOL_QUANTILE of likenesses (at least POOL_FLOOR, at most POOL_CEILING: in a song played alike every time, a
 # repeat with one bar played otherwise still counts), each beat adding POOL_WEIGHT times its repeats' mean, compared
@@ -503,15 +512,31 @@ def _vote(path: list[int | None], weights, beats, states) -> list[int | None]:
     return [None if s == none else int(s) for s in chosen]
 
 
-def _decode(weights, basses, beats, states, moves=None) -> list[int | None]:
-    """The state of every beat (None for no chord): the best sequence of chords, paying for each change."""
+def _learned(weights, basses, beats) -> "np.ndarray | None":
+    """The learned model's log-probabilities of each chord class at each beat (app.chord_model), or None."""
+    if not beats or not chord_model.available():
+        return None
+    x = chord_model.features(np.asarray(weights, dtype=float).reshape(-1, 12),
+                             np.array([-1 if b is None else b for b in basses]), np.zeros(len(beats), dtype=bool),
+                             np.array([change for _, _, change in beats], dtype=float))
+    return chord_model.log_probabilities(x)
+
+
+def _decode(weights, basses, beats, states, moves=None, learned=None) -> list[int | None]:
+    """The state of every beat (None for no chord): the best sequence of chords, paying for each change. With
+    learned (_learned), each chord's fit is MODEL_SHARE its log-probability over a uniform one's, times MODEL_SCALE,
+    and the rest the templates' fit."""
     if not beats:
         return []
     energies = [sum(w) for w in weights]
     sounding = [e for e in energies if e > 0]
     usual = statistics.median(sounding) if sounding else 1.0
     none = len(states)
-    fits = _emissions(weights, basses, states).tolist()
+    fits = _emissions(weights, basses, states)
+    if learned is not None and len(learned) == len(fits):
+        classes = np.array([root * chord_model.QUALITIES + quality for root, quality, _, _ in states])
+        fits = (1 - MODEL_SHARE) * fits + MODEL_SHARE * MODEL_SCALE * (learned[:, classes] + math.log(chord_model.NONE + 1))
+    fits = fits.tolist()
     score = [0.0] * (none + 1)
     back: list[bytes] = []
     best_index = [0] * len(beats)
@@ -1423,7 +1448,8 @@ def chart(notes, onsets: list[int], step: float, measures, tempos, ticks_per_bea
     weights, basses, moves = _profiles(notes, beats)
     states = _states(fifths, mode)
     heard = _pool_repeats(weights, beats) if metered else weights
-    decoded = _decode(heard, basses, beats, states, moves)
+    learned = _learned(weights, basses, beats) if metered else None
+    decoded = _decode(heard, basses, beats, states, moves, learned)
     path = _vote(decoded, heard, beats, states) if metered else decoded
     # Where the vote changed a beat's chord, its bass belongs to the chord it replaced (C over the bass of the Am
     # it was): it says nothing about the new chord's own bass.

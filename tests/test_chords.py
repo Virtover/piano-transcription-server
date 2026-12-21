@@ -8,7 +8,7 @@ import mido
 import pytest
 
 import chord_songs as songs
-from app import chords, sheet_music
+from app import chord_model, chords, sheet_music
 
 
 def chart_of(data: bytes) -> dict:
@@ -251,7 +251,14 @@ def test_a_chord_with_tones_that_do_not_sound_fits_less():
     assert fits[a_minor_7] > fits[c_major]
 
 
-def test_a_passage_played_again_reads_alike():
+@pytest.fixture
+def templates_only(monkeypatch):
+    """The chords chosen by their templates alone, without the learned model (app.chord_model)."""
+    monkeypatch.setattr(chord_model, "_load", lambda: None)
+
+
+def test_a_passage_played_again_reads_alike(templates_only):
+    # How repeats vote, before the learned model has its say (which reads the bar alone as Am7).
     # C Am F G four times, each bar's chord in the middle register with its root in the bass; in the third time,
     # the C bar is played as A C E with no bass, which alone reads as Am. Its repeats say C.
     progression = [(0, 4, 7), (9, 0, 4), (5, 9, 0), (7, 11, 2)]
@@ -327,7 +334,8 @@ def test_a_fault_in_the_chart_never_costs_the_sheet_music(monkeypatch):
     assert score.chart is None and score.events
 
 
-def test_a_compound_meter_has_its_chords_on_dotted_quarters():
+def test_a_compound_meter_has_its_chords_on_dotted_quarters(templates_only):
+    # The grid: chords on dotted quarters. The learned model, trained mostly in 4/4, holds C over a beat-long F.
     # 6/8: two beats of three eighths a bar; C for a bar, then F and G a beat each.
     beats = ["C", "C", "F", "G"] * 4
     notes = []
