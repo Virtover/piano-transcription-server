@@ -55,11 +55,12 @@ def test_sections_are_found_and_named():
     named = [(s["name"], s["start"], s["end"]) for s in sections]
     # The intro has the verse's chords, so it is part of the first verse; the rest is the song's form.
     # Sections with the same chords back to back are one, played twice: "bridge x2", not bridge 1 and 2.
-    assert named == [("verse", 0, 12), ("chorus", 12, 20), ("verse", 20, 32), ("chorus", 32, 40),
-                     ("bridge", 40, 56), ("chorus", 56, 72)]
+    # Without words, a verse and a chorus are often the same chords: the parts are numbered by their music only.
+    assert named == [("section", 0, 12), ("section", 12, 20), ("section", 20, 32), ("section", 32, 40),
+                     ("section", 40, 56), ("section", 56, 72)]
     assert [s.get("times", 1) for s in sections] == [1, 1, 1, 1, 2, 2]
-    assert [s["number"] for s in sections] == [1, 1, 2, 2, 0, 3]
-    choruses = [s for s in sections if s["name"] == "chorus"]
+    assert [s["number"] for s in sections] == [1, 2, 1, 2, 3, 2]
+    choruses = [s for s in sections if s["number"] == 2]
     assert len({s["group"] for s in choruses}) == 1
     assert "repeat_of" not in choruses[0] and all(s["repeat_of"] == 1 for s in choruses[1:])
 
@@ -540,7 +541,10 @@ def test_lyrics_that_never_come_back_leave_the_sections_to_the_chords():
     score = sheet_music.generate(data)
     lines = [(bar_seconds(score, bar), bar_seconds(score, bar + 2), f"word{bar} other{bar} more{bar}")
              for bar in range(0, 72, 2)]
-    assert sheet_music.generate(data, lyrics=lines).chart["sections"] == score.chart["sections"]
+    # The same sections, named by where words are sung (without any words, only numbered).
+    def form(sections):
+        return [(s["start"], s["end"], s["group"], s.get("times", 1)) for s in sections]
+    assert form(sheet_music.generate(data, lyrics=lines).chart["sections"]) == form(score.chart["sections"])
 
 
 def spans(chart) -> list[tuple]:
@@ -608,3 +612,10 @@ def test_short_and_same_named_sections_join_their_neighbours():
     merged = chords._merge_short(sections, 21)
     assert [(s["name"], s["start"], s["end"], s.get("times", 1)) for s in merged] == [
         ("intro", 0, 2, 1), ("verse", 2, 12, 1), ("chorus", 12, 20, 2), ("outro", 20, 21, 1)]
+
+
+def test_parts_of_one_music_are_one_section_unnumbered():
+    sections = [{"name": "intro", "group": 0, "start": 0, "end": 4}, {"name": "verse", "group": 1, "start": 4, "end": 12},
+                {"name": "chorus", "group": 1, "start": 12, "end": 20}, {"name": "outro", "group": 2, "start": 20, "end": 24}]
+    named = chords._neutral(sections)
+    assert [(s["name"], s.get("number")) for s in named] == [("intro", None), ("section", 0), ("section", 0), ("outro", None)]

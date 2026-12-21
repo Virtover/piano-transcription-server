@@ -527,6 +527,12 @@ def score_chart(score, song: dict, lyric_lines=None) -> dict:
             for t in range(max(0, begin), min(len(path), end)):
                 name_at[t] = section["name"]
         result["names"] = sum(1 for t in on_sheet if name_at[t] == names[sheet_instance[t]]) / max(1, len(on_sheet))
+        # Which name the chart gives the beats of each of the sheet's: "sheet>chart" -> beats.
+        confusion: dict[str, int] = {}
+        for t in on_sheet:
+            pair = f"{names[sheet_instance[t]]}>{name_at[t]}"
+            confusion[pair] = confusion.get(pair, 0) + 1
+        result["name_confusion"] = confusion
     # Lines: where the sheet's lyric lines start, against the chart's lines.
     if chart.get("line_lyrics") is not None or (not chart["metered"] and chart.get("lines")):
         sheet_slot = [frames[frame] if frame < len(frames) else -1 for frame in path]

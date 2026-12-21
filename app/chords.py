@@ -39,7 +39,10 @@ cut and named by where words are sung (_name_sung). Without lyrics, bars
 are grouped in phrases of PHRASE_BARS, phrases with mostly the same chords
 are the same group, and runs of groups that repeat become one section.
 Names (intro, verse, chorus, bridge, ...) are guesses from where and how
-often they come; the app lets the user correct them.
+often they come; the app lets the user correct them. Without lyrics, only
+the intro, outro, and interludes keep theirs: a verse and a chorus often
+have the same chords, so the parts between are `section`, numbered by
+their music (_neutral).
 Names are codes, never text: the app shows them in its own language.
 
 Repeats: bars that are played again share what is heard in them before the
@@ -142,6 +145,8 @@ MIN_TEMPO_MAP = 8
 STEADY_SPREAD = 0.08
 # Sections.
 PHRASE_BARS = 4
+# Names of the parts between sung ones, which chords alone place well.
+GAP_NAMES = ("intro", "interlude", "outro")
 # A part this short that is no chorus, verse, or bridge is an interlude.
 SHORT_INTERLUDE = 4
 # Without lyrics, a section shorter than this joins a neighbour (but the song's own intro and outro), and
@@ -165,7 +170,7 @@ MIN_LINE_BEATS = 8
 # than SAME_OWN only leads into them. Lines whose own words match SAME_LINE are the same line sung again.
 GAP_BARS = 3
 MIN_SUNG_WORDS = 6
-SAME_WORDS = 0.6
+SAME_WORDS = 0.55
 WINDOW_BARS = 4
 SAME_OWN = 0.3
 SAME_LINE = 0.8
@@ -907,6 +912,21 @@ def _number(sections: list[dict]) -> list[dict]:
     return sections
 
 
+def _neutral(sections: list[dict]) -> list[dict]:
+    """Sections from chords alone, their parts named `section` but the intro, outro, and interludes: without words,
+    a verse and a chorus are often the same chords, and a wrong name misleads more than none. Numbered by their
+    music, the same number for the same chords (Section 1, Section 2, Section 1), none when all are alike."""
+    order: dict[int, int] = {}
+    for section in sections:
+        if section["name"] not in GAP_NAMES:
+            order.setdefault(section["group"], len(order) + 1)
+    for section in sections:
+        if section["name"] not in GAP_NAMES:
+            section["name"] = "section"
+            section["number"] = order[section["group"]] if len(order) > 1 else 0
+    return sections
+
+
 def _silent(line: list) -> bool:
     return isinstance(line[2], tuple) and line[2][:1] == ("silence",)
 
@@ -1251,7 +1271,7 @@ def _lyric_sections(labels: list[tuple], words: list[dict[str, float]], line_sta
     for i in range(1, len(units) - 1):
         if (kinds[i] == "chorus" and kinds[i - 1] in ("verse", "bridge") and kinds[i + 1] == "chorus"
                 and units[i - 1][3] == units[i][3] == units[i + 1][3]
-                and all(_cosine(own[i], own[j]) < SAME_OWN for j in matches[i])):
+                and all(_cosine(own[i], own[j]) < SAME_OWN for j in matches[i] if kinds[j] == "chorus")):
             kinds[i] = kinds[i - 1]
     chord_of, _ = _group_phrases([labels[a:a + PHRASE_BARS] for a, _, _, _ in units])
     spans: list[tuple] = []      # (start, end, name, group key)
@@ -1431,6 +1451,8 @@ def chart(notes, onsets: list[int], step: float, measures, tempos, ticks_per_bea
         sections = _sections(labels, metered)
         if sung is not None:
             sections = _name_sung(sections, sung[0])
+        elif metered:
+            sections = _neutral(sections)
     measure_starts = [m.start for m in measures]
     # A section whose own key is clearly another: its chords are spelled in it.
     spellings: list[tuple[int, int, Spelling]] = []
