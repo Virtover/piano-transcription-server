@@ -179,6 +179,9 @@ class ServerInfoResponse(BaseModel):
     result_retention_seconds: int
     max_video_length_minutes: int | None = None
     max_upload_size_mb: float | None
+    # The invitation to support the project apps show while the server
+    # charges for nothing (SUPPORT_MESSAGE); null: the apps' own text.
+    support_message: str | None = None
     # Whether ensemble jobs (mode ensemble) are on (WORKER_ARRANGEMENT), so
     # an app can offer them.
     ensemble: bool = False
@@ -509,6 +512,7 @@ def server_info() -> ServerInfoResponse:
         result_retention_seconds=int(settings.limits.result_retention),
         max_video_length_minutes=settings.limits.max_video_length_minutes,
         max_upload_size_mb=settings.limits.max_upload_size_mb,
+        support_message=(settings.billing.support_message or "").strip() or None,
         ensemble=settings.worker.ensemble,
         arrangement=False,
         trimming=True,

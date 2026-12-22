@@ -455,6 +455,9 @@ class BillingSettings(BaseSettings):
     free_minutes_period: DurationText = Field(default=None, validation_alias="FREE_MINUTES_INTERVAL")
     # Given once, to each new account, as paid minutes that never expire.
     welcome_minutes: int = Field(default=0, ge=0, validation_alias="WELCOME_MINUTES")
+    # The apps' invitation to support the project while the server charges
+    # for nothing (server-info support_message); unset: the apps' own text.
+    support_message: str | None = Field(default=None, max_length=500, validation_alias="SUPPORT_MESSAGE")
     # An unlimited subscription is never refused for its use. Past this
     # many minutes of jobs in 24 hours, its jobs run at most
     # unlimited_heavy_use_jobs at a time and never on RunPod.

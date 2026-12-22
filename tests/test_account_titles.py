@@ -165,3 +165,12 @@ def test_the_admin_command_gives_and_ends_a_title(billed, capsys):
 
     main(["user", "friend@example.com", "grant", "off", "--reason", "done", "--yes"])
     assert billing.account_grant("friend@example.com") is None
+
+
+def test_the_support_message_is_the_servers_own_or_none(api_context):
+    client, settings, _ = api_context
+    assert client.get("/api/billing/server-info").json()["support_message"] is None
+    settings.billing.support_message = "  Kept free by kind people. Thank you!  "
+    assert client.get("/api/billing/server-info").json()["support_message"] == "Kept free by kind people. Thank you!"
+    settings.billing.support_message = "   "
+    assert client.get("/api/billing/server-info").json()["support_message"] is None
