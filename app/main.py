@@ -1,5 +1,6 @@
 import hmac
 import math
+import sqlite3
 import logging
 import threading
 import time
@@ -331,6 +332,32 @@ async def client_disconnected(request: Request, error: ClientDisconnect):
     proxies write it; nobody reads the answer."""
     logger.info("The client went away during its request: %s %s", request.method, request.url.path)
     return PlainTextResponse("Client closed the request", status_code=499)
+
+
+DATABASE_RETRY_SECONDS = 5
+
+
+async def database_unavailable(request: Request, error: Exception):
+    """The billing database cannot be reached (stopped, restarting, its host
+    unknown for a moment): the request is answered 503, which apps take as
+    "try again" and which keeps what they show, not as a server fault. Logged
+    once per request as a warning; the outage itself is reported by the
+    background tasks that keep trying."""
+    logger.warning("The database is unavailable during %s %s: %s", request.method, request.url.path, type(error).__name__)
+    return JSONResponse(
+        status_code=503,
+        content={"detail": {"message": "The database is unavailable now; try again shortly",
+                            "error_code": "database_unavailable"}},
+        headers={"Retry-After": str(DATABASE_RETRY_SECONDS)},
+    )
+
+
+app.add_exception_handler(sqlite3.OperationalError, database_unavailable)
+try:
+    import psycopg
+    app.add_exception_handler(psycopg.OperationalError, database_unavailable)
+except ImportError:  # only SQLite (legacy installs, tests without PostgreSQL)
+    pass
 
 
 @app.middleware("http")

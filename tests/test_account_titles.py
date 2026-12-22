@@ -174,3 +174,24 @@ def test_the_support_message_is_the_servers_own_or_none(api_context):
     assert client.get("/api/billing/server-info").json()["support_message"] == "Kept free by kind people. Thank you!"
     settings.billing.support_message = "   "
     assert client.get("/api/billing/server-info").json()["support_message"] is None
+
+
+@pytest.mark.parametrize("error", ["sqlite", "postgres"])
+def test_a_database_that_cannot_be_reached_is_unavailable_not_a_crash(billed, monkeypatch, error):
+    import sqlite3
+
+    import psycopg
+
+    client, _, billing = billed
+
+    def unreachable(*args, **kwargs):
+        if error == "sqlite":
+            raise sqlite3.OperationalError("unable to open database file")
+        raise psycopg.OperationalError("[Errno -3] Temporary failure in name resolution")
+
+    monkeypatch.setattr(billing, "_connect", unreachable)
+    monkeypatch.setattr(billing_routes.billing, "_connect", unreachable)
+    response = client.get("/api/billing/balance", headers=bearer("friend"))
+    assert response.status_code == 503
+    assert response.json()["detail"]["error_code"] == "database_unavailable"
+    assert response.headers["Retry-After"] == "5"

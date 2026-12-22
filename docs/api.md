@@ -384,6 +384,7 @@ A failed job has an `error_code` next to its `error`. Refusals of a link, and `4
 | `source_failed` | `422`, or a failed job | The video could not be read for another reason. | Show the message; offer an upload. |
 | `too_many_failed_links` | `429` with `Retry-After` | Many different links this user sent lately could not be read (`MAX_FAILED_VIDEO_CHECKS`); new links wait. Links checked already and uploads still work. | Show the message; offer an upload. Do not retry the link before `Retry-After`. |
 | `insufficient_minutes` | `402` | Not enough minutes; `required_minutes` says how many the job needs. | Offer to buy minutes. |
+| `database_unavailable` | `503` | The billing database cannot be reached for a moment (restarting, an outage); `Retry-After` says when to try again. | Keep what is shown and try again later; never take it as an empty balance or a lost title. |
 | `video_too_long` | `413` | The video is longer than this user may send: `max_video_length_minutes`, the general limit or a longer one of their plan. | Say the limit; plans with longer videos say so in `server-info`. |
 | `subscription_owned` | `409`, from verifying a subscription | Another account of the app has this subscription. | Tell the user to sign in with the account that bought it. Do not retry. |
 | `invalid_clip` | `422` | `start_seconds` or `end_seconds` lie outside the video or file, or the part is shorter than 1 second; see [Only a part](#-only-a-part-of-a-video-or-file). | Let the user choose the part again, within the length. |
