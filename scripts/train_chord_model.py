@@ -201,8 +201,8 @@ def command_songs(args) -> None:
 def command_train(args) -> None:
     import torch
     from torch import nn
-    torch.manual_seed(0)
-    random.seed(0)
+    torch.manual_seed(args.seed)
+    random.seed(args.seed)
     torch.set_num_threads(args.threads)
     songs = []
     for path in args.data:
@@ -235,7 +235,7 @@ def command_train(args) -> None:
         if number >= SONG_OFFSET:
             y = np.where(root >= 0, y, -100)     # off the sheet: unknown, not "no chord"
         return x, y
-    model = Model()
+    model = Model().to(args.device)
     optimizer = torch.optim.Adam(model.parameters(), lr=2e-3)
     loss_of = nn.CrossEntropyLoss()
     train = [s for s in songs if s[0] not in held]
@@ -254,14 +254,15 @@ def command_train(args) -> None:
             ys = np.full((len(batch), length), -100)
             for j, (x, y) in enumerate(batch):
                 xs[j, :len(x)], ys[j, :len(y)] = x, y
-            loss = loss_of(model(torch.from_numpy(xs)).reshape(-1, chord_model.NONE + 1), torch.from_numpy(ys).reshape(-1))
+            loss = loss_of(model(torch.from_numpy(xs).to(args.device)).reshape(-1, chord_model.NONE + 1),
+                           torch.from_numpy(ys).to(args.device).reshape(-1))
             optimizer.zero_grad()
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
             total += loss.item()
         print(f"epoch {epoch}: loss {total / max(1, len(pieces) / 32):.3f}", flush=True)
-    state = {key.replace(".", "__"): value.detach().numpy() for key, value in model.state_dict().items()}
+    state = {key.replace(".", "__"): value.detach().cpu().numpy() for key, value in model.state_dict().items()}
     np.savez(args.out, **state)
 
 
@@ -285,6 +286,8 @@ def main(argv=None) -> None:
     train.add_argument("--songs-weight", type=int, default=5)
     train.add_argument("--without-fold", type=int)
     train.add_argument("--threads", type=int, default=4)
+    train.add_argument("--device", default="cpu", help="cpu or cuda")
+    train.add_argument("--seed", type=int, default=0)
     args = parser.parse_args(argv)
     {"pop909": command_pop909, "songs": command_songs, "train": command_train}[args.command](args)
 

@@ -22,6 +22,8 @@ aligned sheet's:
   majmin root and major or minor (a seventh is major, m7 minor; sus, dim as major and minor)
   full   root and the quality as the chart names it (the sheet's 9ths and 6ths reduced to the chart's qualities)
   bass   root and the note under it (D/F#; a chord without a slash has its root there)
+The sheet is aligned to each chart anew, in that chart's favour: compare two charts of different roots on one shared
+alignment too, or a gain may be the alignment's alone.
 Beats outside the sheet count as misses; majmin_on is majmin over the beats on the sheet only, and coverage
 their share, so a chart cannot gain by being pushed off the sheet.
 With the recording's lyrics, the alignment also rewards a beat sung where the sheet's line has words (or not sung

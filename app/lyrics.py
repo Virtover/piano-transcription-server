@@ -54,6 +54,12 @@ _TIMING = re.compile(
 )
 _TAG = re.compile(r"<[^<>]{0,200}>")
 _BRACKETED = re.compile(r"\[[^\[\]]{0,60}\]")
+# A caption that is only a note in round brackets on what is heard, no words sung: (upbeat music), (audience cheering).
+_SOUND_NOTE = re.compile(
+    r"\((?:(?:upbeat|soft|gentle|calm|slow|fast|quiet|loud|dramatic|cheerful|sad|bright|light|mellow|lively|intense"
+    r"|instrumental|piano|guitar|orchestral|electronic|acoustic|rock|pop|jazz|folk|audience|crowd|intro|outro) ){0,3}"
+    r"(?:music|instrumental|interlude|applause|applauding|applauds|cheering|cheers|laughter)"
+    r"(?: (?:music|solo|break|playing|plays|continues|stops|fades))?\)", re.IGNORECASE)
 _MUSIC = "♪♫♬♩🎵🎶"
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f​-‏‪-‮⁠-⁯﻿]")
 
@@ -187,7 +193,8 @@ def _seconds(stamp: str) -> float:
 def clean_text(text: str) -> str:
     """A caption line as plain text: no tags or inline timestamps, entities
     decoded, no control characters, music symbols, bracketed notes such as
-    [Music], or speaker marks (>>), spaces collapsed, at most MAX_LINE_CHARS."""
+    [Music], or speaker marks (>>), spaces collapsed, at most MAX_LINE_CHARS;
+    nothing for a note such as (upbeat music)."""
     text = _TAG.sub("", text)
     text = html.unescape(text)
     text = _CONTROL.sub("", text)
@@ -195,6 +202,8 @@ def clean_text(text: str) -> str:
     text = text.replace(">>", " ")
     text = " ".join(text.split())
     text = text.strip(_MUSIC + " -–—#*")
+    if _SOUND_NOTE.fullmatch(text):
+        return ""
     text = " ".join(text.split())
     if len(text) > MAX_LINE_CHARS:
         cut = text[:MAX_LINE_CHARS]
