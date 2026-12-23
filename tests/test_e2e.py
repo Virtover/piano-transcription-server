@@ -304,3 +304,34 @@ def test_a_job_that_left_the_backend_under_test_fails(fake_server, capsys, monke
         e2e.run(args(backend="remote", case="clip"))
     output = capsys.readouterr().out
     assert "ran on local, not remote: Remote transcription failed" in output and "FAIL" in output
+
+
+def test_a_job_that_never_ran_does_not_fail_those_finished_after_it(fake_server, capsys, monkeypatch):
+    original, first = tasks.send_job, []
+
+    def first_waits(job_id, *arguments, **options):
+        if first:
+            original(job_id, *arguments, **options)
+        first.append(job_id)
+
+    monkeypatch.setattr(tasks, "send_job", first_waits)
+    with pytest.raises(AdminError, match="1 of 3 end-to-end checks failed"):
+        e2e.run(args(timeout=0))
+    output = capsys.readouterr().out
+    assert output.count("PASS") == 2 and output.count("did not finish in time; cancelled") == 1
+
+
+def test_redis_away_for_a_moment_is_waited_out(fake_server, capsys, monkeypatch):
+    read, refused = tasks.redis.hgetall, []
+    monkeypatch.setattr(e2e.time, "sleep", lambda seconds: None)
+
+    def restarting(key):
+        if len(refused) < 3:
+            refused.append(key)
+            raise e2e.RedisConnectionError("restarting")
+        return read(key)
+
+    result, part, length = e2e.queue("clip", "piano", "local")
+    monkeypatch.setattr(tasks.redis, "hgetall", restarting)
+    e2e.finish(result, part, length, e2e.time.time() + 30, "local")
+    assert result.passed and len(refused) == 3

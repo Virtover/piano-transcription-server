@@ -32,6 +32,9 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
+
 from app import clips, job_storage, lyrics, variants
 from app.admin.common import AdminError
 from app.outsource import routing
@@ -231,15 +234,24 @@ def queue(case: str, mode: str, backend: str) -> tuple[Result, tuple | None, flo
 
 def finish(result: Result, part, length: float, deadline: float, backend: str = "auto") -> None:
     key = tasks.job_key(result.job_id)
-    while time.time() < deadline:
-        job = tasks.redis.hgetall(key)
+    # Looked at once even past the deadline, which the jobs share: one that never ran must not fail those after it,
+    # finished long ago. Redis away for a moment is waited out, so the checks also run through a crash.
+    while True:
+        late = time.time() >= deadline
+        try:
+            job = tasks.redis.hgetall(key)
+        except (RedisConnectionError, RedisTimeoutError):
+            if late:
+                raise
+            time.sleep(2)
+            continue
         if job.get("status") in {"completed", "failed", "cancelled"}:
             break
+        if late:
+            tasks.cancel_job(result.job_id)
+            result.problems.append("did not finish in time; cancelled")
+            break
         time.sleep(2)
-    else:
-        job = tasks.redis.hgetall(key)
-        tasks.cancel_job(result.job_id)
-        result.problems.append("did not finish in time; cancelled")
     result.status = job.get("status", "missing")
     result.backend, result.node = job.get("backend"), job.get("node")
     result.seconds = float(job["duration"]) if job.get("duration") else None
