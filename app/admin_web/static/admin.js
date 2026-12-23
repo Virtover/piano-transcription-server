@@ -1001,7 +1001,8 @@ function billing() {
       const periods = report.minutes.periods;
       parts.push(el("div", { class: "stats" }, ...[
         stat("Sold", unit(fmt(totals.purchase), "min"), "real purchases", "lit"),
-        stat("Test", unit(fmt(totals.test), "min"), "test purchases, not sales"),
+        stat("Plans", unit(fmt(totals.plans), "min"), "real subscriptions, monthly minutes"),
+        stat("Test", unit(fmt(totals.test), "min"), "test packs and plans, not sales"),
         totals.promo ? stat("Promo", unit(fmt(totals.promo), "min"), "promo codes and rewards, not sales") : null,
         stat("Given free", unit(fmt(totals.free), "min")),
         stat("Used", unit(fmt(Math.abs(totals.used)), "min")), stat("Expired", unit(fmt(Math.abs(totals.expired || 0)), "min"), "monthly, unused"),
@@ -1015,13 +1016,14 @@ function billing() {
       }
       const labels = periods.map((row) => row.period);
       parts.push(el("div", { class: "grid two" },
-        chartCard("Minutes added", `Sold, test, and given free, per ${per}, UTC`, {
+        chartCard("Minutes added", `Sold, plans, test, and given free, per ${per}, UTC`, {
           labels, shortLabel: short, suffix: " min",
-          figure: unit(fmt(totals.purchase + totals.free), "min sold or free in this period"),
+          figure: unit(fmt(totals.purchase + totals.plans + totals.free), "min sold, in plans, or free in this period"),
           series: [
             { name: "Sold", cls: "s1", values: periods.map((row) => row.purchase) },
             { name: "Free", cls: "s2", values: periods.map((row) => row.free) },
-            { name: "Test", cls: "s3", values: periods.map((row) => row.test) },
+            { name: "Plans", cls: "s3", values: periods.map((row) => row.plans) },
+            { name: "Test", cls: "s4", values: periods.map((row) => row.test) },
           ],
         }),
         chartCard("Minutes used", `By transcriptions, per ${per}`, {

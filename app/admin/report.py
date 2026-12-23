@@ -13,15 +13,17 @@ PERIOD_FORMATS = {"day": "%Y-%m-%d", "month": "%Y-%m"}
 # Column order. Used and voided minutes are shown as positive numbers;
 # changes by hand go both ways and keep their sign.
 COLUMNS = (
-    ("purchase", "Sold"), ("free", "Free"), ("used", "Used"), ("expired", "Expired"), ("voided", "Voided"),
+    ("purchase", "Sold"), ("plans", "Plans"), ("free", "Free"), ("used", "Used"), ("expired", "Expired"), ("voided", "Voided"),
     ("admin", "By hand"), ("test", "Test"),
 )
 # Test and promo purchases are no sales: what their purchase, subscription,
 # and voided entries add up to is counted under "test" and "promo", so that
 # "Sold" and "Voided" are those of real purchases only.
-ORIGIN_KINDS = {"purchase", "subscription", "voided"}
-KEYS = (*LEDGER_KINDS, "test", "promo")
-SIGNED = {"admin", "test", "promo"}
+# "Plans" are the minutes real subscriptions gave, net of their voids, which
+# the ledger tells from packs' by their note, the order of a subscription period.
+ORIGIN_KINDS = {"purchase", "subscription", "voided", "plan_voided"}
+KEYS = (*(kind for kind in LEDGER_KINDS if kind != "subscription"), "plans", "test", "promo")
+SIGNED = {"admin", "test", "promo", "plans"}
 NEGATIVE_SHOWN = 10
 
 
@@ -65,14 +67,19 @@ def minutes(billing, start: float, period: str) -> dict:
     ) if getattr(billing, "_postgres", False) else "strftime(?, at, 'unixepoch')"
     parameters = (int(start),) if getattr(billing, "_postgres", False) else (period, int(start))
     rows = billing.read(
-        f"SELECT {expression} AS period, kind, origin, SUM(minutes) AS minutes "
-        "FROM minute_ledger WHERE at >= ? GROUP BY period, kind, origin ORDER BY period",
+        f"SELECT {expression} AS period, "
+        "CASE WHEN kind = 'voided' AND EXISTS (SELECT 1 FROM subscription_periods p WHERE p.order_id = minute_ledger.note) "
+        "THEN 'plan_voided' ELSE kind END AS kind, origin, SUM(minutes) AS minutes "
+        "FROM minute_ledger WHERE at >= ? GROUP BY period, 2, origin ORDER BY period",
         parameters,
     )
     periods: dict[str, dict] = {}
     for row in rows:
         values = periods.setdefault(row["period"], {"period": row["period"], **dict.fromkeys(KEYS, 0)})
-        key = row["origin"] if row["origin"] != SOLD and row["kind"] in ORIGIN_KINDS else row["kind"]
+        if row["origin"] != SOLD and row["kind"] in ORIGIN_KINDS:
+            key = row["origin"]
+        else:
+            key = "plans" if row["kind"] in ("subscription", "plan_voided") else row["kind"]
         values[key] += int(row["minutes"])
     recorded_since = billing.get_state(LEDGER_SINCE_KEY)
     told_since = billing.get_state(ORIGIN_SINCE_KEY)

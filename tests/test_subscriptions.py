@@ -1333,3 +1333,23 @@ def test_marking_a_subscription_as_a_test_changes_no_balance(subs):
     assert billing.get_balance("buyer") == balance
     assert [row["origin"] for row in billing.read("SELECT origin FROM subscription_periods")] == ["test"]
     assert {row["origin"] for row in billing.read("SELECT origin FROM minute_ledger WHERE kind = 'subscription'")} == {"test"}
+
+
+def test_the_report_counts_plans_apart_from_packs_and_tests(subs):
+    from app.admin import report
+
+    _, _, billing = subs
+    billing.credit_purchase("packer", "starter", "p-token", "GPA.P")
+    billing.record_subscription("buyer", sub(token="b-token", order="GPA.B"), "b@example.com")
+    billing.record_subscription("tester", sub(token="t-token", order="GPA.T", origin="test"), "t@example.com")
+    billing.record_subscription("other", sub(token="o-token", order="GPA.O"), "o@example.com")
+    billing.void_subscription_order("o-token", "GPA.O")
+    billing.void_subscription_order("t-token", "GPA.T")
+
+    total = report.minutes(billing, 0, "%Y-%m-%d")["total"]
+
+    # Packs: 10 sold, none voided. Plans: two real ones, one voided. Tests net to 0.
+    assert total["purchase"] == 10 and total["voided"] == 0 and total["test"] == 0
+    assert total["plans"] > 0 and total["plans"] == sum(
+        row["minutes"] for row in billing.read("SELECT minutes FROM minute_ledger WHERE user_id = 'buyer' AND kind = 'subscription'")
+    )

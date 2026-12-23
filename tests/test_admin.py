@@ -497,7 +497,7 @@ def test_billing_report_totals_minutes_per_period(billed, capsys, monkeypatch):
     total = next(line for line in output.splitlines() if line.startswith("Total"))
     # Sold, free, used, expired, voided, by hand. Both users got their
     # monthly minutes.
-    assert total.split() == ["Total", "30", "10", "2", "0", "30", "+3", "0"]
+    assert total.split() == ["Total", "30", "0", "10", "2", "0", "30", "+3", "0"]
     assert "Negative balances: none" in output
 
 

@@ -36,6 +36,7 @@
   --series-1: #3987e5;
   --series-2: #d95926;
   --series-3: #199e70;
+  --series-4: #a78bfa;
   --grid: #2a2630;
   --axis: #3a3542;
   --radius: 16px;
@@ -572,6 +573,7 @@ pre.code { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mo
 .chart .s1 { fill: var(--series-1); }
 .chart .s2 { fill: var(--series-2); }
 .chart .s3 { fill: var(--series-3); }
+.chart .s4 { fill: var(--series-4); }
 .chart .hit { fill: transparent; }
 .chart .hit:focus { outline: none; }
 .chart .hover-band { fill: transparent; pointer-events: none; }
@@ -587,6 +589,7 @@ pre.code { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mo
 .legend i.s1, .tooltip i.s1 { background: var(--series-1); }
 .legend i.s2, .tooltip i.s2 { background: var(--series-2); }
 .legend i.s3, .tooltip i.s3 { background: var(--series-3); }
+.legend i.s4, .tooltip i.s4 { background: var(--series-4); }
 .tooltip {
   position: absolute; pointer-events: none; z-index: 5;
   background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 8px;
