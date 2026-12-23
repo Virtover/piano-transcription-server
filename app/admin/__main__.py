@@ -134,6 +134,14 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument("--since", default="30d", help="how far back (default: 30d)")
     command.add_argument("--remote-price-per-hour", type=float, help="your remote GPU price per hour, to estimate the cost")
     command.set_defaults(run=report.run)
+    billing_actions = command.add_subparsers(dest="action")
+    command = billing_actions.add_parser(
+        "mark-tests", parents=[changes],
+        help="ask Google again about stored purchases, and count the test and promo ones apart from sales",
+    )
+    command.add_argument("--limit", type=int, default=report.MARK_LIMIT, help=f"most purchases and most subscriptions per run (default: {report.MARK_LIMIT})")
+    command.add_argument("--restart", action="store_true", help="start again from the first purchase")
+    command.set_defaults(run=report.run_mark_tests)
 
     limit_commands = commands.add_parser("limits", parents=[reads], help="show or change temporary controls")
     limit_commands.set_defaults(run=limits.run_show)

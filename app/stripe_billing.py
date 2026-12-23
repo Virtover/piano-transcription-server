@@ -522,6 +522,11 @@ def checkout_status(billing: Billing, user_id: str, email: str, session_id: str)
     return settle_session(billing, session, email)
 
 
+def _origin(obj: dict) -> str:
+    """TEST for what Stripe's test mode made (livemode false), else SOLD."""
+    return "test" if obj.get("livemode") is False else "sold"
+
+
 def settle_session(billing: Billing, session: dict, email: str | None = None) -> tuple[str, int]:
     """Give what a paid session bought, once. email only for its signed-in
     user; without it a deleted account is not made again."""
@@ -557,7 +562,8 @@ def settle_session(billing: Billing, session: dict, email: str | None = None) ->
     if owner is None and customer:
         # Lost with a backup restored from before it was made.
         billing.save_stripe_customer(user_id, customer, email)
-    credited = billing.credit_purchase(user_id, product_id, session["id"], order_id, email, PROVIDER, minutes)
+    credited = billing.credit_purchase(user_id, product_id, session["id"], order_id, email, PROVIDER, minutes,
+                                      origin=_origin(session))
     if credited:
         logger.info("Stripe purchase %s of user %s: %d minutes", product_id, user_id, credited)
     # Its refund may have come before it, or a crash after it was credited.
@@ -679,6 +685,7 @@ def parse_subscription(
         latest_order_id=invoice,
         deferred_product_id=next_product(subscription, now) if status in ("active", "past_due") else None,
         provider=PROVIDER,
+        origin=_origin(subscription),
     )
 
 

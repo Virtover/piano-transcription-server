@@ -26,6 +26,14 @@ MONTHLY = "monthly"
 PAID = "paid"
 # billing_state key: when this database started recording minute_ledger.
 LEDGER_SINCE_KEY = "minute_ledger_since"
+# Where a purchase, a subscription period, and their ledger entries (the
+# purchase, subscription, and voided ones) came from: a real sale, a test
+# purchase (Google Play licence testers, Stripe test mode), or a promo code.
+# Older rows are SOLD: the database cannot tell, `admin billing mark-tests`
+# asks Google again. billing_state key: when this database started telling.
+SOLD, TEST, PROMO = "sold", "test", "promo"
+ORIGINS = (SOLD, TEST, PROMO)
+ORIGIN_SINCE_KEY = "sale_origin_since"
 SCHEMA_VERSION = 1
 CONNECT_TIMEOUT_SECONDS = 10
 
@@ -198,6 +206,13 @@ class Billing:
                     -- carries on from.
                     ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS next_product_id TEXT;
                     ALTER TABLE subscription_periods ADD COLUMN IF NOT EXISTS carried_from TEXT;
+                    -- Added with test purchases told from sales: 'sold', 'test', or
+                    -- 'promo'. An older server inserts rows without it: they are sold.
+                    ALTER TABLE purchases ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'sold';
+                    ALTER TABLE subscription_periods ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'sold';
+                    ALTER TABLE minute_ledger ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'sold';
+                    INSERT INTO billing_state (key, value) VALUES ('sale_origin_since', '{ledger_since}')
+                    ON CONFLICT (key) DO NOTHING;
                     -- Added with Stripe: where it was bought, and the minutes
                     -- refunds and disputes have taken back so far.
                     ALTER TABLE purchases ADD COLUMN IF NOT EXISTS provider TEXT NOT NULL DEFAULT 'google_play';
@@ -451,7 +466,17 @@ class Billing:
             period_columns = {row[1] for row in connection.execute("PRAGMA table_info(subscription_periods)")}
             if "carried_from" not in period_columns:
                 connection.execute("ALTER TABLE subscription_periods ADD COLUMN carried_from TEXT")
+            if "origin" not in period_columns:
+                connection.execute("ALTER TABLE subscription_periods ADD COLUMN origin TEXT NOT NULL DEFAULT 'sold'")
+            if "origin" not in purchase_columns:
+                connection.execute("ALTER TABLE purchases ADD COLUMN origin TEXT NOT NULL DEFAULT 'sold'")
             ledger_columns = {row[1] for row in connection.execute("PRAGMA table_info(minute_ledger)")}
+            if "origin" not in ledger_columns:
+                connection.execute("ALTER TABLE minute_ledger ADD COLUMN origin TEXT NOT NULL DEFAULT 'sold'")
+                connection.execute(
+                    "INSERT OR IGNORE INTO billing_state (key, value) VALUES (?, ?)",
+                    (ORIGIN_SINCE_KEY, str(int(time.time()))),
+                )
             if "pool" not in ledger_columns:
                 connection.execute(
                     "ALTER TABLE minute_ledger ADD COLUMN pool TEXT NOT NULL DEFAULT 'paid' "
@@ -757,9 +782,11 @@ class Billing:
         email: str | None = None,
         provider: str = "google_play",
         minutes: int | None = None,
+        origin: str = SOLD,
     ) -> int:
         """Credit a paid purchase once. minutes: those it was sold with,
-        else the product's now."""
+        else the product's now. origin: SOLD, or TEST or PROMO, which change
+        no balance but are counted apart in the report."""
         minutes = settings.billing.products[product_id] if minutes is None else minutes
         with self._connect() as connection:
             self._begin_write(connection)
@@ -771,15 +798,15 @@ class Billing:
                 return 0
             self._ensure_user(connection, user_id, email)
             connection.execute(
-                "INSERT INTO purchases (product_id, purchase_token, order_id, user_id, minutes, provider) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (product_id, token, order_id, user_id, minutes, provider),
+                "INSERT INTO purchases (product_id, purchase_token, order_id, user_id, minutes, provider, origin) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (product_id, token, order_id, user_id, minutes, provider, origin),
             )
             connection.execute(
                 "UPDATE users SET minutes = minutes + ? WHERE user_id = ?",
                 (minutes, user_id),
             )
-            _log_minutes(connection, user_id, "purchase", minutes, order_id)
+            _log_minutes(connection, user_id, "purchase", minutes, order_id, origin=origin)
             return minutes
 
     def void_purchase(self, token: str, order_id: str | None = None) -> tuple[str, int] | None:
@@ -791,7 +818,7 @@ class Billing:
         with self._connect() as connection:
             self._begin_write(connection)
             purchase = connection.execute(
-                "SELECT product_id, purchase_token, user_id, minutes, order_id FROM purchases WHERE purchase_token = ? AND voided_at IS NULL",
+                "SELECT product_id, purchase_token, user_id, minutes, order_id, origin FROM purchases WHERE purchase_token = ? AND voided_at IS NULL",
                 (token,),
             ).fetchone()
             if purchase is None:
@@ -806,7 +833,10 @@ class Billing:
                 "UPDATE users SET minutes = minutes - ? WHERE user_id = ?",
                 (purchase["minutes"], purchase["user_id"]),
             )
-            _log_minutes(connection, purchase["user_id"], "voided", -purchase["minutes"], purchase["order_id"])
+            _log_minutes(
+                connection, purchase["user_id"], "voided", -purchase["minutes"], purchase["order_id"],
+                origin=purchase["origin"],
+            )
             return purchase["user_id"], purchase["minutes"]
 
     def take_back(self, provider: str, order_id: str, share: float) -> tuple[str, int] | None:
@@ -817,7 +847,7 @@ class Billing:
         with self._connect() as connection:
             self._begin_write(connection)
             purchase = connection.execute(
-                "SELECT product_id, purchase_token, user_id, minutes, taken_minutes, voided_at FROM purchases "
+                "SELECT product_id, purchase_token, user_id, minutes, taken_minutes, voided_at, origin FROM purchases "
                 "WHERE provider = ? AND order_id = ?",
                 (provider, order_id),
             ).fetchone()
@@ -837,7 +867,7 @@ class Billing:
             connection.execute(
                 "UPDATE users SET minutes = minutes - ? WHERE user_id = ?", (change, purchase["user_id"])
             )
-            _log_minutes(connection, purchase["user_id"], "voided", -change, order_id)
+            _log_minutes(connection, purchase["user_id"], "voided", -change, order_id, origin=purchase["origin"])
             return purchase["user_id"], change
 
     def purchase_known(self, provider: str, order_id: str) -> bool:
@@ -845,6 +875,77 @@ class Billing:
             return connection.execute(
                 "SELECT 1 FROM purchases WHERE provider = ? AND order_id = ?", (provider, order_id)
             ).fetchone() is not None
+
+    def google_purchases_after(self, after: str, limit: int) -> list[tuple[str, str]]:
+        """(product ID, token) of Google Play product purchases still counted
+        as sold, by token after `after`, for mark-tests. Reads only."""
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                "SELECT product_id, purchase_token FROM purchases "
+                "WHERE provider = 'google_play' AND origin = ? AND purchase_token > ? "
+                "ORDER BY purchase_token LIMIT ?",
+                (SOLD, after, limit),
+            ).fetchall()
+        return [(row["product_id"], row["purchase_token"]) for row in rows]
+
+    def google_subscriptions_after(self, after: str, limit: int) -> list[tuple[str, str]]:
+        """(ID, purchase token) of Google Play subscriptions with a period
+        still counted as sold, by ID after `after`."""
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                "SELECT id, purchase_token FROM subscriptions WHERE provider = 'google_play' AND id > ? "
+                "AND EXISTS (SELECT 1 FROM subscription_periods WHERE subscription_id = subscriptions.id AND origin = ?) "
+                "ORDER BY id LIMIT ?",
+                (after, SOLD, limit),
+            ).fetchall()
+        return [(row["id"], row["purchase_token"]) for row in rows]
+
+    def mark_purchase_origin(self, product_id: str, token: str, origin: str) -> bool:
+        """Count a purchase, and its ledger entries, as TEST or PROMO instead
+        of sold. Changes no balance. One transaction; repeating it changes
+        nothing. Returns whether something changed."""
+        if origin not in ORIGINS:
+            raise ValueError(f"Unknown origin {origin}")
+        with self._connect() as connection:
+            self._begin_write(connection)
+            purchase = connection.execute(
+                "SELECT user_id, order_id FROM purchases WHERE product_id = ? AND purchase_token = ? AND origin != ?",
+                (product_id, token, origin),
+            ).fetchone()
+            if purchase is None:
+                return False
+            connection.execute(
+                "UPDATE purchases SET origin = ? WHERE product_id = ? AND purchase_token = ?",
+                (origin, product_id, token),
+            )
+            if purchase["order_id"]:
+                connection.execute(
+                    "UPDATE minute_ledger SET origin = ? WHERE user_id = ? AND note = ? "
+                    "AND kind IN ('purchase', 'voided')",
+                    (origin, purchase["user_id"], purchase["order_id"]),
+                )
+            return True
+
+    def mark_subscription_origin(self, token: str, origin: str) -> bool:
+        """The same for every period of a subscription."""
+        if origin not in ORIGINS:
+            raise ValueError(f"Unknown origin {origin}")
+        with self._connect() as connection:
+            self._begin_write(connection)
+            periods = connection.execute(
+                "SELECT order_id, user_id FROM subscription_periods WHERE subscription_id = ? AND origin != ?",
+                (subscription_key(token), origin),
+            ).fetchall()
+            for period in periods:
+                connection.execute(
+                    "UPDATE subscription_periods SET origin = ? WHERE order_id = ?", (origin, period["order_id"])
+                )
+                connection.execute(
+                    "UPDATE minute_ledger SET origin = ? WHERE user_id = ? AND note = ? "
+                    "AND kind IN ('subscription', 'voided')",
+                    (origin, period["user_id"], period["order_id"]),
+                )
+            return bool(periods)
 
     def void_subscription_order(self, token: str, order_id: str) -> tuple[str, int] | None:
         """Take back what a subscription's order gave, once."""
@@ -858,7 +959,7 @@ class Billing:
         with self._connect() as connection:
             self._begin_write(connection)
             period = connection.execute(
-                "SELECT user_id FROM subscription_periods "
+                "SELECT user_id, origin FROM subscription_periods "
                 "WHERE order_id = ? AND subscription_id = ? AND voided_at IS NOT NULL",
                 (order_id, subscription_key(token)),
             ).fetchone()
@@ -873,7 +974,7 @@ class Billing:
             if owed <= 0:
                 return None
             connection.execute("UPDATE users SET minutes = minutes + ? WHERE user_id = ?", (owed, period["user_id"]))
-            _log_minutes(connection, period["user_id"], "voided", owed, order_id)
+            _log_minutes(connection, period["user_id"], "voided", owed, order_id, origin=period["origin"])
             return period["user_id"], owed
 
     # --- Stripe ----------------------------------------------------------------
@@ -1086,7 +1187,7 @@ class Billing:
                     )
                 given = _start_subscription_period(
                     connection, user_id, subscription_id, info.product_id, info.latest_order_id,
-                    now, info.expires_at, plan.minutes,
+                    now, info.expires_at, plan.minutes, info.origin,
                 )
             elif known and subscription["replaced_by"] is None:
                 # A known order: its period follows Google's expiry, kept
@@ -1957,11 +2058,12 @@ def _log_minutes(
     minutes: int,
     note: str | None = None,
     pool: str = PAID,
+    origin: str = SOLD,
 ) -> None:
     if minutes:
         connection.execute(
-            "INSERT INTO minute_ledger (user_id, kind, minutes, at, note, pool) VALUES (?, ?, ?, ?, ?, ?)",
-            (user_id, kind, minutes, int(time.time()), note, pool),
+            "INSERT INTO minute_ledger (user_id, kind, minutes, at, note, pool, origin) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (user_id, kind, minutes, int(time.time()), note, pool, origin),
         )
 
 
@@ -2128,6 +2230,8 @@ class SubscriptionInfo:
     replaced: bool = False
     acknowledged: bool = True
     provider: str = "google_play"
+    # SOLD, or TEST for a test purchase (Google's testPurchase, Stripe's test mode).
+    origin: str = SOLD
 
     @property
     def paid(self) -> bool:
@@ -2180,7 +2284,7 @@ def _current_period(connection, user_id: str, now: int | None = None):
 
 def _start_subscription_period(
     connection, user_id: str, subscription_id: str, product_id: str, order_id: str,
-    starts_at: int, ends_at: int, minutes: int | None,
+    starts_at: int, ends_at: int, minutes: int | None, origin: str = SOLD,
 ) -> int:
     """Start a paid order's period: the monthly minutes that running jobs
     do not hold expire, and the plan's are given in their place. Returns
@@ -2215,12 +2319,12 @@ def _start_subscription_period(
     )
     connection.execute(
         """INSERT INTO subscription_periods
-           (order_id, subscription_id, user_id, product_id, minutes, starts_at, ends_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
-        (order_id, subscription_id, user_id, product_id, minutes, starts_at, ends_at),
+           (order_id, subscription_id, user_id, product_id, minutes, starts_at, ends_at, origin)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (order_id, subscription_id, user_id, product_id, minutes, starts_at, ends_at, origin),
     )
     _log_minutes(connection, user_id, "expired", -expired, order_id, MONTHLY)
-    _log_minutes(connection, user_id, "subscription", grant, order_id, MONTHLY)
+    _log_minutes(connection, user_id, "subscription", grant, order_id, MONTHLY, origin)
     return grant
 
 
@@ -2337,8 +2441,9 @@ def _void_subscription_order(connection, token: str, order_id: str | None) -> tu
         "UPDATE users SET minutes = minutes - ?, monthly_minutes = monthly_minutes - ? WHERE user_id = ?",
         (from_paid, from_monthly, user_id),
     )
-    _log_minutes(connection, user_id, "voided", -from_monthly, period["order_id"], MONTHLY)
-    _log_minutes(connection, user_id, "voided", -from_paid, period["order_id"])
+    origin = period["origin"]
+    _log_minutes(connection, user_id, "voided", -from_monthly, period["order_id"], MONTHLY, origin)
+    _log_minutes(connection, user_id, "voided", -from_paid, period["order_id"], PAID, origin)
     return user_id, from_monthly + from_paid
 
 
@@ -2434,8 +2539,8 @@ def _carry_period(connection, user_id: str, subscription_id: str, linked_id: str
     )
     connection.execute(
         """INSERT INTO subscription_periods
-           (order_id, subscription_id, user_id, product_id, minutes, starts_at, ends_at, carried_from)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+           (order_id, subscription_id, user_id, product_id, minutes, starts_at, ends_at, carried_from, origin)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (info.latest_order_id, subscription_id, user_id, previous["product_id"], previous["minutes"], now,
-         max(info.expires_at, now + 1), previous["order_id"]),
+         max(info.expires_at, now + 1), previous["order_id"], previous["origin"]),
     )

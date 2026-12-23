@@ -1253,3 +1253,14 @@ def test_check_names_a_missing_write_permission(shop, monkeypatch):
 
     result = check_stripe(settings, outage)
     assert result.status == "fail" and "could not be reached" in result.detail
+
+
+def test_a_test_mode_session_is_recorded_as_a_test(shop):
+    client, billing, stripe = shop
+    made = checkout(client)
+    stripe.pay(made["session_id"])
+    stripe.sessions[made["session_id"]]["livemode"] = False
+
+    assert status(client, made["session_id"])["credited_minutes"] == 25
+    assert billing.read("SELECT origin FROM purchases")[0]["origin"] == "test"
+    assert stripe_billing._origin({"livemode": True}) == "sold" and stripe_billing._origin({}) == "sold"

@@ -1304,3 +1304,32 @@ def test_purchase_tokens_are_redacted_from_reports():
     redacted = redact(text, [])
     assert "abcDEF" not in redacted and "secret-token" not in redacted
     assert "/tokens/" in redacted and ":acknowledge" in redacted
+
+
+def test_a_test_subscription_is_told_from_sales_through_its_void(subs):
+    _, _, billing = subs
+    billing.record_subscription("tester", sub(token="t-token", order="GPA.T", origin="test"), "t@example.com")
+    billing.record_subscription("buyer", sub(token="b-token", order="GPA.B"), "b@example.com")
+
+    assert billing.void_subscription_order("t-token", "GPA.T")
+
+    rows = {
+        (row["user_id"], row["kind"], row["origin"])
+        for row in billing.read("SELECT user_id, kind, origin FROM minute_ledger WHERE kind IN ('subscription', 'voided')")
+    }
+    assert ("tester", "subscription", "test") in rows and ("tester", "voided", "test") in rows
+    assert ("buyer", "subscription", "sold") in rows
+    assert not any(row[0] == "tester" and row[2] == "sold" for row in rows)
+
+
+def test_marking_a_subscription_as_a_test_changes_no_balance(subs):
+    _, _, billing = subs
+    billing.record_subscription("buyer", sub(token="b-token", order="GPA.B"), "b@example.com")
+    balance = billing.get_balance("buyer")
+
+    assert billing.mark_subscription_origin("b-token", "test") is True
+    assert billing.mark_subscription_origin("b-token", "test") is False
+
+    assert billing.get_balance("buyer") == balance
+    assert [row["origin"] for row in billing.read("SELECT origin FROM subscription_periods")] == ["test"]
+    assert {row["origin"] for row in billing.read("SELECT origin FROM minute_ledger WHERE kind = 'subscription'")} == {"test"}

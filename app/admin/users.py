@@ -83,7 +83,7 @@ def account(who: str) -> dict:
         "purchases": [
             dict(row)
             for row in billing.read(
-                "SELECT product_id, provider, order_id, minutes, taken_minutes, voided_at FROM purchases WHERE user_id = ? "
+                "SELECT product_id, provider, order_id, minutes, taken_minutes, voided_at, origin FROM purchases WHERE user_id = ? "
                 "ORDER BY voided_at NULLS FIRST, order_id DESC",
                 (user_id,),
             )
@@ -91,7 +91,7 @@ def account(who: str) -> dict:
         "balance_changes": [
             dict(row)
             for row in billing.read(
-                "SELECT at, kind, pool, minutes, note FROM minute_ledger WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+                "SELECT at, kind, pool, minutes, note, origin FROM minute_ledger WHERE user_id = ? ORDER BY id DESC LIMIT ?",
                 (user_id, RECENT),
             )
         ],

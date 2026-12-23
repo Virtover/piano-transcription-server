@@ -417,3 +417,37 @@ def test_connections_sync_every_commit(tmp_path):
         assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
         # 2 is FULL.
         assert connection.execute("PRAGMA synchronous").fetchone()[0] == 2
+
+
+def test_test_and_promo_purchases_change_balances_like_sales_but_are_marked(billed):
+    _, billing = billed
+    billing.credit_purchase("a", "starter", "t1", "o1", origin="test")
+    billing.credit_purchase("b", "starter", "p1", "o2", origin="promo")
+    billing.credit_purchase("c", "starter", "s1", "o3")
+    assert [billing.get_balance(user) for user in "abc"] == [10, 10, 10]
+
+    billing.void_purchase("t1")
+    assert billing.take_back("google_play", "o2", 0.5) == ("b", 5)
+
+    rows = {(row["user_id"], row["kind"]): row["origin"] for row in billing.read("SELECT user_id, kind, origin FROM minute_ledger")}
+    assert rows == {("a", "purchase"): "test", ("a", "voided"): "test", ("b", "purchase"): "promo",
+                    ("b", "voided"): "promo", ("c", "purchase"): "sold"}
+
+
+def test_origin_columns_are_added_to_an_older_database_and_an_older_server_can_still_write(tmp_path):
+    path = tmp_path / "old.db"
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute("CREATE TABLE minute_ledger (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, minutes INTEGER NOT NULL, at INTEGER NOT NULL, note TEXT)")
+        connection.execute("INSERT INTO minute_ledger (user_id, kind, minutes, at) VALUES ('u', 'purchase', 5, 1)")
+        connection.commit()
+    billing = Billing(str(path))
+    billing.get_state("x")
+    Billing(str(path)).get_state("x")
+
+    with closing(sqlite3.connect(path)) as connection:
+        assert connection.execute("SELECT origin FROM minute_ledger").fetchall() == [("sold",)]
+        # What an older server inserts, without the column.
+        connection.execute("INSERT INTO minute_ledger (user_id, kind, minutes, at, pool) VALUES ('u', 'purchase', 5, 1, 'paid')")
+        connection.execute("INSERT INTO purchases (product_id, purchase_token, user_id, minutes) VALUES ('p', 't', 'u', 5)")
+        assert {row[0] for row in connection.execute("SELECT origin FROM minute_ledger UNION SELECT origin FROM purchases")} == {"sold"}
+        assert connection.execute("SELECT value FROM billing_state WHERE key = 'sale_origin_since'").fetchone()

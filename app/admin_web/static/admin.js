@@ -999,22 +999,29 @@ function billing() {
     if (report.minutes) {
       const totals = report.minutes.total;
       const periods = report.minutes.periods;
-      parts.push(el("div", { class: "stats" },
-        stat("Sold", unit(fmt(totals.purchase), "min"), null, "lit"), stat("Given free", unit(fmt(totals.free), "min")),
+      parts.push(el("div", { class: "stats" }, ...[
+        stat("Sold", unit(fmt(totals.purchase), "min"), "real purchases", "lit"),
+        stat("Test", unit(fmt(totals.test), "min"), "test purchases, not sales"),
+        totals.promo ? stat("Promo", unit(fmt(totals.promo), "min"), "promo codes and rewards, not sales") : null,
+        stat("Given free", unit(fmt(totals.free), "min")),
         stat("Used", unit(fmt(Math.abs(totals.used)), "min")), stat("Expired", unit(fmt(Math.abs(totals.expired || 0)), "min"), "monthly, unused"),
         stat("Voided", unit(fmt(Math.abs(totals.voided)), "min"), null, totals.voided ? "alarm" : ""),
-        stat("By hand", unit(`${totals.admin > 0 ? "+" : ""}${fmt(totals.admin)}`, "min"))));
+        stat("By hand", unit(`${totals.admin > 0 ? "+" : ""}${fmt(totals.admin)}`, "min"))].filter(Boolean)));
+      if (report.minutes.tests_told_since && report.minutes.tests_told_since > report.since) {
+        parts.push(alertBox("info", `Test purchases are told from sales since ${when(report.minutes.tests_told_since)}; earlier ones count as sold.`));
+      }
       if (report.minutes.recorded_since && report.minutes.recorded_since > report.since) {
         parts.push(alertBox("info", `Balance changes are recorded since ${when(report.minutes.recorded_since)}; earlier ones are not counted.`));
       }
       const labels = periods.map((row) => row.period);
       parts.push(el("div", { class: "grid two" },
-        chartCard("Minutes added", `Sold and given free, per ${per}, UTC`, {
+        chartCard("Minutes added", `Sold, test, and given free, per ${per}, UTC`, {
           labels, shortLabel: short, suffix: " min",
-          figure: unit(fmt(totals.purchase + totals.free), "min in this period"),
+          figure: unit(fmt(totals.purchase + totals.free), "min sold or free in this period"),
           series: [
             { name: "Sold", cls: "s1", values: periods.map((row) => row.purchase) },
             { name: "Free", cls: "s2", values: periods.map((row) => row.free) },
+            { name: "Test", cls: "s3", values: periods.map((row) => row.test) },
           ],
         }),
         chartCard("Minutes used", `By transcriptions, per ${per}`, {

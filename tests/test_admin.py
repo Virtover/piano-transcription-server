@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from app import controls, maintenance
-from app.admin import common, status
+from app.admin import common, report, status
 from app.admin.__main__ import main
 from app.billing import deleted_user_target
 from app.outsource import routing
@@ -497,7 +497,7 @@ def test_billing_report_totals_minutes_per_period(billed, capsys, monkeypatch):
     total = next(line for line in output.splitlines() if line.startswith("Total"))
     # Sold, free, used, expired, voided, by hand. Both users got their
     # monthly minutes.
-    assert total.split() == ["Total", "30", "10", "2", "0", "30", "+3"]
+    assert total.split() == ["Total", "30", "10", "2", "0", "30", "+3", "0"]
     assert "Negative balances: none" in output
 
 
@@ -507,7 +507,7 @@ def test_billing_report_says_when_the_ledger_started(billed, capsys):
     billing.set_state("minute_ledger_since", str(int(time.time()) - 60 * 86400))
 
     _, output = admin(capsys, "billing", "--since", "1d")
-    assert next(line for line in output.splitlines() if line.startswith("Total")).split()[-1] == "-5"
+    assert next(line for line in output.splitlines() if line.startswith("Total")).split()[-2] == "-5"
     assert "earlier ones are not in this report" not in output
 
     billing.set_state("minute_ledger_since", str(int(time.time()) - 3600))
@@ -688,7 +688,7 @@ def test_read_functions_return_plain_data(billed, monkeypatch):
     assert results[1][0]["job_id"] == job_id
     assert results[2]["record"]["error"] == "RuntimeError: download failed"
     assert results[3]["purchases"] == [{"product_id": "starter", "provider": "google_play", "order_id": "GPA.1", "minutes": 30,
-                                        "taken_minutes": 0, "voided_at": None}]
+                                        "taken_minutes": 0, "voided_at": None, "origin": "sold"}]
     assert results[4]["minutes"]["total"]["purchase"] == 30
     assert results[5]["blocked"] == [{"user_id": "user", "email": "user@example.com", "reason": "spam", "expires_in": None}]
 
@@ -1192,3 +1192,70 @@ def test_job_time_reads_the_decimal_sums_of_postgresql(billed, monkeypatch, prov
     assert type(jobs["remote_seconds"]) is float and jobs["remote_seconds"] == 1800.0
     assert jobs["remote_cost"] == pytest.approx(1.0)
     assert [period["remote_cost"] for period in jobs["periods"]] == [None, pytest.approx(1.0), 0.0]
+
+
+def test_billing_report_tells_test_and_promo_purchases_from_sales(billed, capsys):
+    _, _, billing = billed
+    billing.credit_purchase("tester", "starter", "test-token", "GPA.T", "t@example.com", origin="test")
+    billing.credit_purchase("promo", "starter", "promo-token", "GPA.P", "p@example.com", origin="promo")
+    balance = billing.get_balance("tester")
+    billing.credit_purchase("tester", "starter", "test-token-2", "GPA.T2", origin="test")
+    assert billing.void_purchase("test-token-2") == ("tester", 30)
+    assert billing.get_balance("tester") == balance
+
+    total = report.minutes(billing, 0, "%Y-%m-%d")["total"]
+
+    # Only the real purchase is sold; the test one and its void net to 30.
+    assert (total["purchase"], total["voided"], total["test"], total["promo"]) == (30, 0, 30, 30)
+    _, output = admin(capsys, "billing")
+    assert next(line for line in output.splitlines() if line.startswith("Total")).split()[-1] == "+30"
+    assert "Promo codes and rewards" in output
+    assert report.billing_report()["minutes"]["tests_told_since"]
+
+
+def test_mark_tests_counts_old_purchases_apart_without_changing_balances(billed, capsys, monkeypatch):
+    _, settings, billing = billed
+    billing.credit_purchase("tester", "starter", "t-token", "GPA.T", "t@example.com")
+    billing.credit_purchase("promo", "starter", "p-token", "GPA.P", "p@example.com")
+    billing.credit_purchase("gone", "starter", "g-token", "GPA.G", "g@example.com")
+    billing.void_purchase("t-token")
+    balances = {user: billing.get_balance(user) for user in ("user", "tester", "promo", "gone")}
+
+    class Gone(Exception):
+        resp = type("R", (), {"status": 410})()
+
+    answers = {"t-token": {"purchaseType": 0}, "p-token": {"purchaseType": 1}, "secret-token": {}}
+
+    class Request:
+        def __init__(self, token):
+            self.token = token
+
+        def execute(self):
+            if self.token not in answers:
+                raise Gone()
+            return answers[self.token]
+
+    class Products:
+        def get(self, packageName, productId, token):
+            return Request(token)
+
+    class Service:
+        def purchases(self):
+            return type("P", (), {"products": lambda self: Products()})()
+
+    monkeypatch.setattr(report.google_play, "android_publisher", lambda: Service())
+    monkeypatch.setattr(report.google_play, "read_subscription", lambda service, token: (_ for _ in ()).throw(Gone()))
+
+    first = report.mark_tests(limit=2)
+    assert first["checked"] == 2 and first["unknown"] == 1 and first["promos"] == 1 and not first["done"]
+    rest = report.mark_tests(limit=2)
+    assert rest["checked"] == 2 and rest["tests"] == 1 and not rest["done"]
+    again = report.mark_tests(limit=2)
+    assert again["checked"] == 0 and again["done"]
+    # Marked ones are not asked about again, and a restart changes nothing more.
+    assert report.mark_tests(limit=5, restart=True)["tests"] == 0
+
+    assert {user: billing.get_balance(user) for user in balances} == balances
+    total = report.minutes(billing, 0, "%Y-%m-%d")["total"]
+    # user and gone stay sold; the tester's purchase and its void net to 0.
+    assert (total["purchase"], total["test"], total["promo"], total["voided"]) == (60, 0, 30, 0)

@@ -4,8 +4,8 @@ balances, the voided-purchases sync, and the time jobs ran remotely."""
 import time
 
 from app import google_play, stripe_billing
-from app.billing import LEDGER_KINDS, LEDGER_SINCE_KEY
-from app.admin.common import ago, billing_enabled, parse_duration, print_json, table, when
+from app.billing import LEDGER_KINDS, LEDGER_SINCE_KEY, ORIGIN_SINCE_KEY, SOLD
+from app.admin.common import AdminError, ago, audit, billing_enabled, parse_duration, print_json, table, when
 from app.config import settings
 from app.worker import tasks
 
@@ -14,9 +14,14 @@ PERIOD_FORMATS = {"day": "%Y-%m-%d", "month": "%Y-%m"}
 # changes by hand go both ways and keep their sign.
 COLUMNS = (
     ("purchase", "Sold"), ("free", "Free"), ("used", "Used"), ("expired", "Expired"), ("voided", "Voided"),
-    ("admin", "By hand"),
+    ("admin", "By hand"), ("test", "Test"),
 )
-SIGNED = {"admin"}
+# Test and promo purchases are no sales: what their purchase, subscription,
+# and voided entries add up to is counted under "test" and "promo", so that
+# "Sold" and "Voided" are those of real purchases only.
+ORIGIN_KINDS = {"purchase", "subscription", "voided"}
+KEYS = (*LEDGER_KINDS, "test", "promo")
+SIGNED = {"admin", "test", "promo"}
 NEGATIVE_SHOWN = 10
 
 
@@ -60,19 +65,25 @@ def minutes(billing, start: float, period: str) -> dict:
     ) if getattr(billing, "_postgres", False) else "strftime(?, at, 'unixepoch')"
     parameters = (int(start),) if getattr(billing, "_postgres", False) else (period, int(start))
     rows = billing.read(
-        f"SELECT {expression} AS period, kind, SUM(minutes) AS minutes "
-        "FROM minute_ledger WHERE at >= ? GROUP BY period, kind ORDER BY period",
+        f"SELECT {expression} AS period, kind, origin, SUM(minutes) AS minutes "
+        "FROM minute_ledger WHERE at >= ? GROUP BY period, kind, origin ORDER BY period",
         parameters,
     )
     periods: dict[str, dict] = {}
     for row in rows:
-        periods.setdefault(row["period"], {"period": row["period"], **dict.fromkeys(LEDGER_KINDS, 0)})[row["kind"]] = row["minutes"]
+        values = periods.setdefault(row["period"], {"period": row["period"], **dict.fromkeys(KEYS, 0)})
+        key = row["origin"] if row["origin"] != SOLD and row["kind"] in ORIGIN_KINDS else row["kind"]
+        values[key] += int(row["minutes"])
     recorded_since = billing.get_state(LEDGER_SINCE_KEY)
+    told_since = billing.get_state(ORIGIN_SINCE_KEY)
     return {
         "periods": list(periods.values()),
-        "total": {kind: sum(values[kind] for values in periods.values()) for kind in LEDGER_KINDS},
+        "total": {kind: sum(values[kind] for values in periods.values()) for kind in KEYS},
         # When balance changes started being recorded; none before is counted.
         "recorded_since": int(recorded_since) if recorded_since else None,
+        # When test and promo purchases started being told from sales; older
+        # ones count as sold unless `billing mark-tests` found them.
+        "tests_told_since": int(told_since) if told_since else None,
     }
 
 
@@ -120,6 +131,98 @@ def job_time(billing, start: float, period: str, price_per_hour: float | None) -
     }
 
 
+# --- Marking old tests ----------------------------------------------------------
+
+PURCHASE_CURSOR = "mark_tests_purchases"
+SUBSCRIPTION_CURSOR = "mark_tests_subscriptions"
+MARK_LIMIT = 100
+
+
+def mark_tests(limit: int = MARK_LIMIT, restart: bool = False, dry_run: bool = False, service=None) -> dict:
+    """Ask Google Play again about up to `limit` stored product purchases
+    and `limit` subscriptions that still count as sold, and count the test
+    and promo ones as such, in the purchases and in their ledger entries.
+    Changes no balance. A purchase or subscription Google no longer knows
+    stays sold. A later run goes on after the last one checked (kept in
+    billing_state; restart starts again); repeating a finished one changes
+    nothing. `done` is true when both lists are through."""
+    from app.billing import PROMO, SOLD, TEST
+
+    if not billing_enabled() or not settings.billing.google_play:
+        raise AdminError("Google Play billing is off, so there is nothing to ask Google about")
+    billing = tasks.billing
+    if restart:
+        for key in (PURCHASE_CURSOR, SUBSCRIPTION_CURSOR):
+            billing.set_state(key, "")
+    service = service or google_play.android_publisher()
+    package = settings.google_play.package_name
+    result = {"checked": 0, "tests": 0, "promos": 0, "unknown": 0, "failed": 0, "subscription_tests": 0, "done": False}
+    purchases = billing.google_purchases_after(billing.get_state(PURCHASE_CURSOR) or "", limit)
+    for product_id, token in purchases:
+        try:
+            response = service.purchases().products().get(
+                packageName=package, productId=product_id, token=token
+            ).execute()
+        except Exception as error:
+            if google_play.is_gone(error):
+                result["unknown"] += 1
+            elif google_play.is_network_error(error):
+                raise AdminError("Google Play could not be reached; run the command again to go on") from error
+            else:
+                result["failed"] += 1
+            origin = SOLD
+        else:
+            origin = google_play.purchase_origin(response)
+        result["checked"] += 1
+        if origin != SOLD:
+            result["tests" if origin == TEST else "promos"] += 1
+            if not dry_run:
+                billing.mark_purchase_origin(product_id, token, origin)
+        if not dry_run:
+            billing.set_state(PURCHASE_CURSOR, token)
+    subscriptions = billing.google_subscriptions_after(billing.get_state(SUBSCRIPTION_CURSOR) or "", limit)
+    for key, token in subscriptions:
+        try:
+            info = google_play.read_subscription(service, token)
+        except Exception as error:
+            if google_play.is_gone(error):
+                result["unknown"] += 1
+            elif google_play.is_network_error(error):
+                raise AdminError("Google Play could not be reached; run the command again to go on") from error
+            else:
+                result["failed"] += 1
+        else:
+            if info.origin == TEST:
+                result["subscription_tests"] += 1
+                if not dry_run:
+                    billing.mark_subscription_origin(token, TEST)
+        result["checked"] += 1
+        if not dry_run:
+            billing.set_state(SUBSCRIPTION_CURSOR, key)
+    result["done"] = len(purchases) < limit and len(subscriptions) < limit
+    return result
+
+
+def run_mark_tests(args) -> None:
+    result = mark_tests(args.limit, args.restart, args.dry_run)
+    if args.json:
+        print_json({"dry_run": args.dry_run, "result": result})
+        return
+    print(
+        f"Asked Google about {result['checked']} purchases and subscriptions: {result['tests']} test and "
+        f"{result['promos']} promo purchases and {result['subscription_tests']} test subscriptions found"
+        f"{' (dry run: nothing changed)' if args.dry_run else ''}; {result['unknown']} that Google no longer "
+        f"knows stay sold, {result['failed']} could not be read."
+    )
+    print("Done: every stored purchase was checked." if result["done"]
+          else "More are left: run the command again to go on.")
+    if args.dry_run and not result["done"]:
+        print("A dry run keeps no place: its next run asks about the same ones.")
+    audit_note = None if args.dry_run else (result["tests"] + result["promos"] + result["subscription_tests"])
+    if audit_note:
+        audit(args.by, "billing mark-tests", None, f"{audit_note} marked", args.reason)
+
+
 # --- Command line -------------------------------------------------------------
 
 def shown(kind: str, minutes: int) -> str:
@@ -165,6 +268,11 @@ def render_minutes(report: dict) -> None:
         print(table(["Period", *[title for _, title in COLUMNS]], body))
     if data["recorded_since"] and data["recorded_since"] > report["since"]:
         print(f"  Balance changes are recorded from {when(data['recorded_since'])}; earlier ones are not in this report.")
+    if data["tests_told_since"] and data["tests_told_since"] > report["since"]:
+        print(f"  Test purchases are told from sales since {when(data['tests_told_since'])}; earlier ones count as sold "
+              "(`billing mark-tests` asks Google again).")
+    if data["total"]["promo"]:
+        print(f"  Promo codes and rewards (not sales, not tests): {data['total']['promo']} minutes, in no column above.")
     print()
 
 

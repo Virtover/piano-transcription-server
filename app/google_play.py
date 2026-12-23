@@ -250,6 +250,18 @@ def _timestamp(text: str | None) -> int:
     return int(datetime.fromisoformat(text).timestamp())
 
 
+# purchases.products.get's purchaseType: 0 a test purchase (licence testers),
+# 1 a promo code, 2 a rewarded one; absent, a real purchase.
+PURCHASE_TYPES = {0: "test", 1: "promo", 2: "promo"}
+
+
+def purchase_origin(response: dict) -> str:
+    """SOLD, TEST, or PROMO, of a product purchase Google reported."""
+    from app.billing import SOLD
+
+    return PURCHASE_TYPES.get(response.get("purchaseType"), SOLD)
+
+
 def parse_subscription(token: str, response: dict) -> "SubscriptionInfo":
     """A SubscriptionInfo from purchases.subscriptionsv2.get. Of several
     line items, the configured one that expires last counts."""
@@ -282,6 +294,7 @@ def parse_subscription(token: str, response: dict) -> "SubscriptionInfo":
         deferred_product_id=next_product,
         replaced="replacementCancellation" in (response.get("canceledStateContext") or {}),
         acknowledged=response.get("acknowledgementState") != "ACKNOWLEDGEMENT_STATE_PENDING",
+        origin="test" if response.get("testPurchase") is not None else "sold",
     )
 
 

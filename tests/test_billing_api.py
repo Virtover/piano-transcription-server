@@ -377,3 +377,26 @@ def test_balance_shows_monthly_and_paid_minutes(api_context):
     body = response.json()
     assert (body["minutes"], body["monthly_minutes"], body["paid_minutes"]) == (15, 5, 10)
     assert body["free_minutes_seconds_until_next_grant"] > 0
+
+
+def test_a_licence_testers_purchase_is_recorded_as_a_test(api_context, monkeypatch):
+    client, settings, billing = api_context
+    state = {**COMPLETED, "purchaseType": 0}
+    google_play_service(monkeypatch, settings, state, FakeProducts(state, []))
+
+    response = verify(client)
+
+    assert response.json()["credited_minutes"] == 5
+    assert billing.read("SELECT origin FROM purchases")[0]["origin"] == "test"
+    assert billing.read("SELECT origin FROM minute_ledger")[0]["origin"] == "test"
+
+
+def test_google_purchase_types_and_test_subscriptions():
+    from app import google_play
+
+    assert [google_play.purchase_origin({"purchaseType": kind}) for kind in (0, 1, 2)] == ["test", "promo", "promo"]
+    assert google_play.purchase_origin({}) == "sold"
+    response = {"lineItems": [{"productId": "p", "expiryTime": "2030-01-01T00:00:00Z"}], "testPurchase": {}}
+    assert google_play.parse_subscription("t", response).origin == "test"
+    del response["testPurchase"]
+    assert google_play.parse_subscription("t", response).origin == "sold"

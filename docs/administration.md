@@ -101,7 +101,9 @@ python scripts/admin.py billing --remote-price-per-hour 1.2
 
 Whether the price per minute covers the GPU time:
 
-* **Minutes** per day or month (`--per`): sold, given free as monthly minutes, used by transcriptions, expired unused at a monthly renewal, taken back for voided purchases, and changed by hand. `--since` sets how far back (default `30d`). Balance changes are recorded from the version that added this command on; earlier ones are not in the report, and it says so.
+* **Minutes** per day or month (`--per`): sold (real purchases only), test, given free as monthly minutes, used by transcriptions, expired unused at a monthly renewal, taken back for voided purchases, and changed by hand. `--since` sets how far back (default `30d`). Balance changes are recorded from the version that added this command on; earlier ones are not in the report, and it says so.
+  * **Test** counts purchases that are no sales: Google Play licence testers' product purchases and subscriptions, and Stripe test mode, net of their refunds (a voided test purchase never reduces "Sold" or "Voided"). Promo-code and rewarded purchases are no sales either; they are counted apart as **promo**, shown in the JSON, the admin web page, and a line under the table, never in "Sold". Test and promo purchases give minutes like any other, so balances do not differ.
+  * Tests are told from sales only from the version that added this on (the report says from which date); earlier purchases count as sold. `billing mark-tests` asks Google Play again about the stored purchase and subscription tokens (`--limit` per run, default 100, then run it again; it goes on where it stopped, `--restart` begins again), counts the tests and promos found apart, and changes no balance. Tokens Google no longer knows stay sold. Stripe purchases made earlier in test mode cannot be marked this way.
 * **Negative balances:** how many users owe minutes, and the largest.
 * **Voided purchases:** when the API last read them from Google Play.
 * **Completed jobs and their run time** per backend. Run time is from start to finish, including the download, so it overstates the time a remote GPU is billed for. With `--remote-price-per-hour`, your provider's price per hour of the GPU you use, it estimates the remote cost. Job records are kept for `JOB_DIAGNOSTICS_RETENTION`, which limits how far back this goes.
@@ -339,7 +341,7 @@ A function that cannot do what was asked raises `AdminError` (in `app.admin.comm
 
 Three tables of the billing database support these commands:
 
-* **`minute_ledger`**: every change to a balance, with its kind (purchase, free grant, use, expired monthly minutes, voided purchase, change by hand), its pool (`paid` or `monthly`; each pool adds up to that balance), the minutes, the time, and a note: the order ID, the job ID, or the reason given.
+* **`minute_ledger`**: every change to a balance, with its kind (purchase, free grant, use, expired monthly minutes, voided purchase, change by hand), its pool (`paid` or `monthly`; each pool adds up to that balance), its origin (`sold`, `test`, or `promo`, set on purchase, subscription, and voided entries), the minutes, the time, and a note: the order ID, the job ID, or the reason given.
 * **`admin_actions`**: the audit log.
 * **`announcements`**: the [announcements](#-announcements), ended ones included, with who added each and when.
 * **`developer_ads`** and **`developer_ad_images`**: the [developer ads](#-developer-ads), ended ones included, and their images, by the SHA-256 of their bytes.
