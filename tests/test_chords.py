@@ -5,6 +5,7 @@ import math
 import random
 
 import mido
+import numpy as np
 import pytest
 
 import chord_songs as songs
@@ -236,6 +237,21 @@ def test_musicxml_writes_the_chord_symbols():
                   h.findtext("bass/bass-step")) for h in root.iter("harmony")]
     assert harmonies == [("D", None, "", None), ("B", None, "m7", None), ("G", None, "", "B"),
                          ("A", None, "sus4", None)]
+
+
+def test_the_model_leaves_out_a_faint_colour_and_keeps_a_played_one():
+    states = chords._states(0, "major")
+    beats = [(4 * t, 4 * t + 4, chords.CHANGE_BAR if t % 4 == 0 else chords.CHANGE_BEAT) for t in range(4)]
+    learned = np.full((4, chord_model.NONE + 1), -12.0)
+    learned[:, 7 * chord_model.QUALITIES] = -0.01          # G, surely no G7
+    learned[:, 7 * chord_model.QUALITIES + 2] = -5.0
+
+    def quality(seventh, learned):
+        heard = [[0, 0, 1.0, 0, 0, seventh, 0, 1.5, 0, 0, 0, 1.0]] * 4
+        path = chords._qualities([7 * chord_model.QUALITIES] * 4, heard, beats, states, learned)
+        return {chords.CHORDS[states[s][1]][0] for s in path}
+    assert quality(0.9, None) == {"7"} and quality(0.9, learned) == {""}
+    assert quality(2.0, None) == quality(2.0, learned) == {"7"}
 
 
 def test_a_chord_with_tones_that_do_not_sound_fits_less():

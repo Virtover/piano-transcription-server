@@ -92,6 +92,13 @@ COSINE_FLOOR = 0.4
 # model was not trained on (four-fold, scripts/train_chord_model.py).
 MODEL_SHARE = 0.5
 MODEL_SCALE = 0.5
+# In choosing a quality on a root already chosen (_qualities), the model's share, its scale, and how much less a chord
+# beyond the plain triad costs than in CHORDS there. Against the templates alone (scripts/chord_eval.py), a third fewer
+# sevenths, suspensions, and ninths that are not in the songs' sheets are written, and a tenth more that are. A larger
+# share scores higher by writing hardly any of them, even where one is played plainly.
+QUALITY_SHARE = 0.15
+QUALITY_SCALE = 0.5
+QUALITY_DISCOUNT = 0.2
 # Bars played again share what is heard in them (_pool_repeats): windows of POOL_BARS bars alike above the song's
 # POOL_QUANTILE of likenesses (at least POOL_FLOOR, at most POOL_CEILING: in a song played alike every time, a
 # repeat with one bar played otherwise still counts), each beat adding POOL_WEIGHT times its repeats' mean, compared
@@ -145,8 +152,9 @@ QUIET = 0.25
 BASS_BELOW = 57
 MELODY_FROM = 72
 MELODY_WEIGHT = 0.5
-# A chord's bass is written (D/F#) when the same other note is its bass this share of its beats.
-SLASH_SHARE = 0.6
+# A chord's bass is written (D/F#) when the same other note is its bass this share of its beats. At 0.6
+# more than twice as many were written that are not in the songs' sheets, for a third more of those that are.
+SLASH_SHARE = 0.8
 # How metered a file without a tempo map must look: onsets that follow its sixteenth-note grid.
 METERED_GRID = 0.35
 MIN_TEMPO_MAP = 8
@@ -361,12 +369,14 @@ def _emissions(weights, basses, states) -> "np.ndarray":
     return fits
 
 
-def _qualities(path: list[int | None], weights, beats, states) -> list[int | None]:
+def _qualities(path: list[int | None], weights, beats, states, learned=None) -> list[int | None]:
     """The quality of every beat of path, decoded again within each span of one root and family (major or
     minor, as the simple chart writes it): each quality of that family fits a beat by 2 * the share of its tones
     - 1 - its cost, and a change of quality on the root costs SAME_ROOT_CHANGE of the beat's change (Csus4 C).
     The cosine of _emissions finds roots and families best, but hears a played seventh as little more than its
-    triad; this way a seventh, sixth, or ninth that sounds through the chord is written."""
+    triad; this way a seventh, sixth, or ninth that sounds through the chord is written. With learned (_learned),
+    QUALITY_SHARE of each fit is how likely the model holds the quality among its family's: a tone that sounds
+    through a chord is often the player's own colour, which the model has learned to leave out."""
     w = np.asarray(weights, dtype=float).reshape(-1, 12)
     energies = w.sum(axis=1)
     sounding = energies[energies > 0]
@@ -392,7 +402,14 @@ def _qualities(path: list[int | None], weights, beats, states) -> list[int | Non
         for i, s in enumerate(options):
             members[i, list(states[s][2])] = 1.0
         costs = np.array([states[s][3] for s in options])
-        fits = (2 * shares[t:end] @ members.T - 1 - costs) * scales[t:end, None]
+        if learned is not None:
+            costs -= np.array([0.0 if CHORDS[s % qualities][0] in ("", "m") else QUALITY_DISCOUNT for s in options])
+        fits = 2 * shares[t:end] @ members.T - 1 - costs
+        if learned is not None:
+            own = learned[t:end, options]
+            own = own - np.log(np.exp(own).sum(axis=1, keepdims=True)) + math.log(len(options))
+            fits = (1 - QUALITY_SHARE) * fits + QUALITY_SHARE * QUALITY_SCALE * own
+        fits *= scales[t:end, None]
         score = fits[0].copy()
         back = []
         for u in range(1, end - t):
@@ -1454,7 +1471,7 @@ def chart(notes, onsets: list[int], step: float, measures, tempos, ticks_per_bea
     # Where the vote changed a beat's chord, its bass belongs to the chord it replaced (C over the bass of the Am
     # it was): it says nothing about the new chord's own bass.
     basses = [bass if new == old else None for bass, new, old in zip(basses, path, decoded)]
-    path = _fill_gaps(_qualities(path, heard, beats, states), GAP_BEATS)
+    path = _fill_gaps(_qualities(path, heard, beats, states, learned), GAP_BEATS)
 
     tonic = tonic_of(fifths, mode)
     totals = [0.0] * 12

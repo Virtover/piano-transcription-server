@@ -8,7 +8,7 @@ import pytest
 from app import lyrics, variants, video_check, video_info
 from app.clips import Clip
 from app.errors import SourceTemporarilyUnavailable
-from app.lyrics import CaptionTrack, choose_track, cut_to_clip, make_lyrics, parse_vtt
+from app.lyrics import CaptionTrack, choose_track, clean_text, cut_to_clip, make_lyrics, parse_vtt
 from app.transcription import audio
 
 
@@ -17,6 +17,13 @@ def vtt(*cues: str) -> bytes:
 
 
 # --- Parsing ---------------------------------------------------------------------------------
+
+def test_notes_on_what_is_heard_are_no_lyrics():
+    for note in ("(upbeat music)", "(UPBEAT MUSIC)", "♪ (soft piano music) ♪", "(Interlude)", "(audience applauding)", "(music fades)"):
+        assert clean_text(note) == "", note
+    for sung in ("(I love this music)", "(ooh) the music plays", "(all my loving)", "Play that music"):
+        assert clean_text(sung) == sung
+
 
 def test_uploader_cues_become_clean_lines():
     data = vtt(
