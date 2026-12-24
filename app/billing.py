@@ -1971,8 +1971,11 @@ ADMIN_WEB_WRITES = {
 }
 # Tables whose rows take their ID from a sequence.
 SEQUENCES = {"admin_actions", "admin_web_caps", "minute_ledger"}
-# Purchase tokens are never shown, so the page cannot read them.
-PURCHASE_COLUMNS_SHOWN = ("product_id", "user_id", "minutes", "order_id", "voided_at", "provider", "taken_minutes")
+# Purchase tokens are never shown, so the page cannot read them. Every other column
+# is listed, a new one too: the page fails on a column it may not read.
+PURCHASE_COLUMNS_SHOWN = (
+    "product_id", "user_id", "minutes", "order_id", "voided_at", "provider", "taken_minutes", "origin",
+)
 SUBSCRIPTION_COLUMNS_SHOWN = (
     "id", "user_id", "product_id", "state", "expires_at", "auto_renewing", "latest_order_id",
     "replaced_by", "revoked_at", "checked_at", "created_at", "acknowledged", "next_product_id", "provider",

@@ -979,6 +979,23 @@ def test_admin_user_view_shows_the_subscription(subs):
     assert "purchase_token" not in account["subscriptions"][0]
 
 
+def test_the_admin_web_page_may_read_every_column_but_the_tokens(subs):
+    """A column added to these tables is granted to the page's roles too."""
+    from app.billing import TOKEN_TABLES
+
+    _, _, billing = subs
+    for table, shown in TOKEN_TABLES.items():
+        with billing._connect() as connection:
+            if billing._postgres:
+                rows = connection.execute(
+                    "SELECT column_name AS name FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = ?", (table,)
+                ).fetchall()
+            else:
+                rows = connection.execute(f"PRAGMA table_info({table})").fetchall()
+        assert {row["name"] for row in rows} - {"purchase_token"} == set(shown), table
+
+
 @pytest.mark.skipif(not POSTGRES_URL, reason="needs PIANO_TEST_POSTGRES_URL")
 def test_the_admin_web_role_gives_minutes_to_all_and_never_reads_tokens(subs, monkeypatch, tmp_path):
     """The admin web page's read-write role may give every account minutes
@@ -988,7 +1005,9 @@ def test_the_admin_web_role_gives_minutes_to_all_and_never_reads_tokens(subs, mo
 
     import psycopg
 
+    from app.admin import users
     from app.billing import Billing
+    from app.worker import tasks
 
     _, settings, billing = subs
     if not billing._postgres:
@@ -1013,6 +1032,9 @@ def test_the_admin_web_role_gives_minutes_to_all_and_never_reads_tokens(subs, mo
     # The page shows a subscriber's account: every column it reads is granted.
     assert page.subscription_status("user")["unlimited"] is True
     assert owner.subscription_status("user")["unlimited_heavy_use"] is False
+    owner.credit_purchase("user", "starter", "token-1", "GPA.1")
+    monkeypatch.setattr(tasks, "billing", page)
+    assert users.account("user")["purchases"][0]["origin"] == "sold"
     with psycopg.connect(role_url) as connection:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             connection.execute("SELECT purchase_token FROM subscriptions")
