@@ -284,6 +284,13 @@ class Stack:
             raise RuntimeError(failure(result, "the api service is not running"))
         return result.stdout.strip()
 
+    def admin(self, *arguments: str) -> str:
+        """A command of `python -m app.admin`; its output."""
+        result = self.exec("api", "python", "-m", "app.admin", *arguments)
+        if result.returncode != 0:
+            raise RuntimeError(failure(result, "the api service is not running"))
+        return result.stdout.strip()
+
     def ready(self) -> bool:
         return self.exec("api", "python", "-c", READY_PROBE).returncode == 0
 

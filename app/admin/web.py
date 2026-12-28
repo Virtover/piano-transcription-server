@@ -2,7 +2,7 @@
 service starts. The page can lower it, to read-only or disabled, for every
 administrator; each lowering is a row the page's database role can add but
 never change or delete. Only `web restore`, on the command line, removes
-them. The mode in effect is the lowest of the setting and the lowerings."""
+them, which `scripts/server.py start` also runs; a restart keeps them. The mode in effect is the lowest of the setting and the lowerings."""
 
 from app.admin.common import (
     AdminError,

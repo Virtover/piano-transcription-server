@@ -1,6 +1,8 @@
 """Start the admin web page: `python -m app.admin_web`, the admin service.
 
-With ADMIN_WEB_MODE=disabled it exits at once. Otherwise it serves only when
+With ADMIN_WEB_MODE=disabled it serves nothing and waits to be stopped: were
+it to exit, Docker would start it again and again, as its restart policy must
+bring the page back after the machine restarts. Otherwise it serves only when
 the settings are complete and its own credentials are what its mode allows:
 before serving, it tries changes in Redis and in the billing database that
 its mode's users must be refused, and it stops if any is accepted. In
@@ -10,7 +12,9 @@ billing database's tables.
 """
 
 import logging
+import signal
 import sys
+import threading
 from contextlib import closing
 
 from app.billing import Billing
@@ -67,10 +71,20 @@ def least_privilege_problems(mode: str, redis=None, billing=None) -> list[str]:
     return problems
 
 
+def wait_to_be_stopped() -> None:
+    """Until Docker stops the container; as its first process, only a handler
+    lets SIGTERM end it."""
+    stopped = threading.Event()
+    for name in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(name, lambda *_: stopped.set())
+    stopped.wait()
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if settings.admin_web.mode == "disabled":
         logger.info("ADMIN_WEB_MODE=disabled: the admin web page does not start")
+        wait_to_be_stopped()
         return 0
     try:
         ensure_valid("admin")

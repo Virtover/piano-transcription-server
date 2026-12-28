@@ -96,6 +96,15 @@ class FakeStack(server.ComposeStack):
             return str(self.active_jobs.pop(0) if self.active_jobs else 0)
         raise AssertionError(arguments)
 
+    def admin(self, *arguments):
+        self.calls.append(("admin", *arguments))
+        assert self.ready()
+        if getattr(self, "admin_problem", ""):
+            raise RuntimeError(self.admin_problem)
+        if arguments == ("web", "--json"):
+            return json.dumps({"lowerings": getattr(self, "lowerings", [])})
+        return "The admin web page is read-write again"
+
     def prepare_files(self):
         self.prepared_at = self.clock.now()
         return []
@@ -487,6 +496,42 @@ def test_start_waits_until_ready(capsys):
     # Built, so a start after an update runs the new code.
     assert stack.up_call == (0, None, True)
     assert "ready" in capsys.readouterr().out
+
+
+def start_lowered(arguments, problem=""):
+    clock = FakeClock()
+    stack = FakeStack(clock, ready_after=6)
+    stack.lowerings = [{"mode": "disabled"}]
+    stack.admin_problem = problem
+    code = server.main(arguments, stack, clock)
+    return code, [call[1:] for call in stack.calls if call[0] == "admin"]
+
+
+def test_a_start_by_hand_raises_the_admin_pages_access(capsys):
+    code, calls = start_lowered(["start"])
+
+    assert code == 0
+    assert calls[1][:3] == ("web", "restore", "--yes")
+    assert "read-write again" in capsys.readouterr().out
+
+
+def test_a_start_without_a_lowering_changes_nothing():
+    _, stack, _ = run(["start"])
+
+    assert [call for call in stack.calls if call[0] == "admin"] == [("admin", "web", "--json")]
+
+
+@pytest.mark.parametrize("arguments", [["start", "--keep-admin-access"], ["restart", "10s"]])
+def test_an_automatic_start_and_a_restart_keep_the_admin_pages_access(arguments):
+    assert start_lowered(arguments) == (0, [])
+
+
+def test_access_that_cannot_be_raised_stays_lowered_and_the_server_runs(capsys):
+    code, calls = start_lowered(["start"], problem="the database does not answer")
+
+    assert code == 0
+    assert calls == [("web", "--json")]
+    assert "web restore" in capsys.readouterr().out
 
 
 def test_start_prepares_files_before_starting():

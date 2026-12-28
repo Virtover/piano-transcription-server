@@ -252,7 +252,8 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
-    restart: on-failure
+    # With ADMIN_WEB_MODE=disabled it waits without serving, so this never loops.
+    restart: unless-stopped
     logging: *logging
 
   # Optional HTTPS access through a Cloudflare Tunnel. Started only with

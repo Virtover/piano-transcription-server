@@ -270,7 +270,7 @@ The charts are drawn from what the server already keeps (balance changes, and jo
 
 `ADMIN_WEB_MODE` sets what it may do, when the service starts:
 
-* **`disabled`** (the default): the service does not start.
+* **`disabled`** (the default): the service serves no page.
 * **`read-only`**: the page shows everything above. It adds only two kinds of entries to the audit log: who opened which account, and who lowered the page's access.
 * **`read-write`**: the page can also cancel a job, with or without a refund; add or take away minutes, at most 600 at once; give every account minutes, at most 120 each, after typing `give <minutes> to all`, and undo such a grant from the list under **Users**; make an account a developer's, or end that; pause and resume submissions; turn video links off and on; accept a video site again; block and unblock a user; change the per-user limit; publish, replace, and end [announcements](#-announcements), with translations; and store, edit, and end [developer ads](#-developer-ads), with their images. Each change goes through the same functions as the command line, so it is checked, charged, and written to the audit log the same way. Queueing a job again and deleting an account stay on the command line: the first downloads from a video site and writes job files, which the page's service may not, and the second cannot be undone.
 
@@ -316,7 +316,17 @@ docker compose run --rm api python -m app.config requirements
 
 The page can lower its own access, for every administrator at once: from `read-write` to `read-only` or `disabled`, or from `read-only` to `disabled`. Use it when a device that is signed in is lost, or to close the page while you are away. It is under **Access**, and asks twice: it shows what will happen, then you type the new access name exactly, such as `read-only`, and press the button. A reason is required. A lowered page stops making changes at once, also ones already reviewed.
 
-Nothing on the page raises the access again. A disabled page shows only who disabled it, when, and how to restore it. Raise it on the server:
+Nothing on the page raises the access again. A disabled page shows only who disabled it, when, and how to restore it.
+
+The lowered access is kept in the billing database, so it survives a crash, a power cut, and a restart of the machine: Docker then starts the page by itself, still lowered. `python scripts/server.py restart` keeps it too, so an update never raises it. Starting the server yourself does raise it:
+
+| Start | The page's access |
+| --- | --- |
+| Docker by itself, `docker compose up -d`, `server.py restart` | stays lowered |
+| `python scripts/server.py start` | back to `ADMIN_WEB_MODE`, with an entry in the audit log |
+| `python scripts/server.py start --keep-admin-access` | stays lowered; use it in your own scripts, such as cron |
+
+If the access cannot be read or raised, it stays lowered. Replacing the database with a backup from before the lowering (`server.py restore`) loses it, so lower the access again after that. Without a start, raise it on the server:
 
 ```shell
 python scripts/admin.py web

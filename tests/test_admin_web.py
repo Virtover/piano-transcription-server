@@ -477,8 +477,21 @@ def test_lowering_is_never_one_keystroke_away():
 
 def test_disabled_does_not_start(default_settings, monkeypatch):
     monkeypatch.setattr(server, "create_app", lambda *args, **kwargs: pytest.fail("started"))
+    waits = []
+    monkeypatch.setattr("app.admin_web.__main__.wait_to_be_stopped", lambda: waits.append(True))
 
     assert service_main() == 0
+    # It waits rather than exits, or Docker would start it again and again.
+    assert waits == [True]
+
+
+def test_every_service_comes_back_after_the_machine_restarts():
+    import yaml
+
+    # "on-failure" does not: at a shutdown a service ends without an error.
+    services = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
+
+    assert {name: service["restart"] for name, service in services.items() if service["restart"] != "unless-stopped"} == {"prepare": "no"}
 
 
 def test_incomplete_settings_do_not_start(default_settings, caplog):

@@ -3,6 +3,7 @@
     python scripts/server.py restart 5m                  # announce, build, wait, drain, restart
     python scripts/server.py stop 10m --back-in 2h       # announce, wait, drain, stop everything
     python scripts/server.py start                       # build, prepare, start, wait until ready
+    python scripts/server.py start --keep-admin-access   # the admin web page stays lowered, for automatic starts
     python scripts/server.py start --legacy-gpu          # worker for older GPUs such as the GTX 1050 Ti
     python scripts/server.py status
     python scripts/server.py cancel                      # also stops a waiting script
@@ -30,6 +31,10 @@ cancelled. --legacy-gpu on start, restart, and restore builds the worker for
 older NVIDIA GPUs, such as the GTX 10 series, for that run;
 WORKER_GPU_BUILD=legacy in .env makes it permanent. At the planned time, running jobs get up to --grace to finish.
 Queued jobs survive both a restart and a shutdown.
+
+start gives the admin web page the access ADMIN_WEB_MODE sets again, if it
+was lowered on the page. restart, restore, and Docker's own starts, after a
+reboot or a crash, keep it lowered.
 
 restore takes an off-site backup by default, or one from billing-data/backups
 with --from local; --fallback tries the other place when the first has no
@@ -734,6 +739,24 @@ def remove_stale_containers(stack: Stack) -> None:
         say(f"removed {', '.join(removed)}: its network no longer exists, so it is created again")
 
 
+def reset_admin_access(stack: Stack) -> None:
+    """Give the admin web page the access ADMIN_WEB_MODE sets again, after
+    someone started the server by hand. The lowerings are rows of the
+    database, and Docker starts the services after a reboot, a crash, or a
+    power cut without this script, so there the access stays lowered; so it
+    does when anything here fails."""
+    try:
+        state = json.loads(stack.admin("web", "--json"))
+        if not state["lowerings"]:
+            return
+        for line in stack.admin("web", "restore", "--yes", "--by", "server.py start",
+                                "--reason", "the server was started by hand").splitlines():
+            say(line)
+    except (RuntimeError, ValueError, KeyError, TypeError) as error:
+        say(f"the admin web page keeps its access as it was: {error}. "
+            "To raise it: python scripts/admin.py web restore")
+
+
 def start(args, stack: Stack, clock: Clock) -> int:
     if not prepare(stack):
         return 1
@@ -751,6 +774,9 @@ def start(args, stack: Stack, clock: Clock) -> int:
     if not wait_ready(stack, clock):
         say(f"the API is not ready after {READY_TIMEOUT} s; check `{stack.logs_command('api')}`")
         return 1
+    # restore starts the server too, without the option: it keeps the access.
+    if not getattr(args, "keep_admin_access", True):
+        reset_admin_access(stack)
     say("done: the API is ready")
     serve_hub(stack)
     return 0
@@ -1152,6 +1178,9 @@ def build_parser(prog: str = "python scripts/server.py") -> argparse.ArgumentPar
     stop_parser.add_argument("--down", action="store_true", help="also remove the containers; volumes and data are kept")
 
     start_parser = commands.add_parser("start", help="start the server again")
+    start_parser.add_argument("--keep-admin-access", action="store_true",
+                              help="keep the admin web page's access lowered if someone lowered it on the page; "
+                                   "for a start no person makes, such as from cron")
     profiles(start_parser)
 
     restore_parser = commands.add_parser("restore", help="replace the billing database with a backup")
