@@ -564,7 +564,7 @@ def test_workers_consume_their_queues_only():
 
 
 def test_the_remote_worker_publishes_no_local_heartbeat(monkeypatch):
-    monkeypatch.setattr(tasks.threading, "Thread", lambda **options: pytest.fail("heartbeat started"))
+    monkeypatch.setattr(tasks, "threading", types.SimpleNamespace(Thread=lambda **options: pytest.fail("heartbeat started")))
 
     tasks.LocalWorkerHeartbeat().after_worker_boot(tasks.broker, dramatiq_worker([tasks.REMOTE_QUEUE]))
 
@@ -572,7 +572,7 @@ def test_the_remote_worker_publishes_no_local_heartbeat(monkeypatch):
 def test_the_remote_worker_refreshes_the_remote_capacity(monkeypatch):
     started = []
     monkeypatch.setattr(tasks.settings.outsource, "max_concurrency", None)
-    monkeypatch.setattr(tasks.threading, "Thread", lambda **options: types.SimpleNamespace(start=lambda: started.append(options["name"])))
+    monkeypatch.setattr(tasks, "threading", types.SimpleNamespace(Thread=lambda **options: types.SimpleNamespace(start=lambda: started.append(options["name"]))))
 
     tasks.RemoteCapacityRefresh().after_worker_boot(tasks.broker, dramatiq_worker([tasks.REMOTE_QUEUE]))
     tasks.RemoteCapacityRefresh().after_worker_boot(tasks.broker, dramatiq_worker([tasks.LOCAL_QUEUE]))
@@ -580,13 +580,15 @@ def test_the_remote_worker_refreshes_the_remote_capacity(monkeypatch):
     assert started == ["remote-capacity"]
 
 
+# Only the name in tasks is replaced, never threading.Thread itself: torch, first
+# imported here, subclasses it, and half imported it crashes Python at exit.
 @pytest.mark.parametrize(("queues", "preloaded"), [(None, True), ([tasks.LOCAL_QUEUE], True), ([tasks.REMOTE_QUEUE], False)])
 def test_local_workers_load_the_models_at_start(monkeypatch, queues, preloaded):
     calls = []
     module = types.ModuleType("app.transcription.piano_transcription")
     module.preload = lambda: calls.append("preload")
     monkeypatch.setitem(sys.modules, "app.transcription.piano_transcription", module)
-    monkeypatch.setattr(tasks.threading, "Thread", lambda target, **options: types.SimpleNamespace(start=target))
+    monkeypatch.setattr(tasks, "threading", types.SimpleNamespace(Thread=lambda target, **options: types.SimpleNamespace(start=target)))
 
     tasks.LocalModelPreload().after_worker_boot(tasks.broker, dramatiq_worker(queues))
 
@@ -597,7 +599,7 @@ def test_a_failed_preload_leaves_the_worker_running(monkeypatch, caplog):
     module = types.ModuleType("app.transcription.piano_transcription")
     module.preload = lambda: (_ for _ in ()).throw(RuntimeError("no GPU"))
     monkeypatch.setitem(sys.modules, "app.transcription.piano_transcription", module)
-    monkeypatch.setattr(tasks.threading, "Thread", lambda target, **options: types.SimpleNamespace(start=target))
+    monkeypatch.setattr(tasks, "threading", types.SimpleNamespace(Thread=lambda target, **options: types.SimpleNamespace(start=target)))
 
     tasks.LocalModelPreload().after_worker_boot(tasks.broker, dramatiq_worker(None))
 
