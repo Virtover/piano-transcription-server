@@ -788,6 +788,7 @@ function users() {
       const rows = await api("/api/users" + query({ text: text.box.value.trim() }));
       fill(results, el("section", { class: "card" }, table([
         { label: "Email", render: (row) => row.email || "–" },
+        { label: "Title", render: (row) => (row.title || row.unlimited ? badge(row.title || "unlimited", "violet") : "–") },
         { label: "User ID", render: (row) => el("span", { class: "mono", text: row.user_id }) },
         { label: "Paid", num: true, render: (row) => fmt(row.minutes) },
         { label: "Monthly", num: true, render: (row) => fmt(row.monthly_minutes) },

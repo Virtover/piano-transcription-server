@@ -56,6 +56,22 @@ def test_a_title_alone_changes_no_charge(billed):
     assert (balance["title"], balance["granted_unlimited"]) == ("Founder", False)
 
 
+def test_the_users_list_shows_titles(billed, capsys):
+    _, _, billing = billed
+    billing.renew_monthly_minutes("mixed", "Mixed@Example.com")
+    users.set_grant("friend", "Founder", None, False, "test", "thanks")
+    users.set_grant("mixed", None, None, True, "test", "tester")
+
+    found = {row["user_id"]: (row["title"], row["unlimited"]) for row in users.find("example")}
+    assert found == {"friend": ("Founder", 0), "mixed": (None, 1), "regular": (None, 0)}
+    assert main(["users", "find", "example"]) == 0
+    output = capsys.readouterr().out
+    assert "Title" in output and "Founder" in output and "unlimited" in output
+
+    users.set_grant("friend", None, None, False, "test", "done", off=True)
+    assert [row["title"] for row in users.find("friend")] == [None]
+
+
 def test_a_grant_waits_for_an_account_not_made_yet(billed):
     client, _, billing = billed
     users.set_grant("Later@Example.com", "VIP", None, True, "test", "early supporter")

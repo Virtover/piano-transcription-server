@@ -1083,6 +1083,7 @@ def test_the_admin_web_role_may_make_every_change_the_page_offers(subs, monkeypa
     users.set_grant(who, "Friend", "Thanks", False, "web:admin", "test")
     users.set_grant(who, "Unlimited", None, True, "web:admin", "test")
     assert (page.account_grant(who)["title"], page.account_grant(who)["unlimited"]) == ("Unlimited", 1)
+    assert [row["title"] for row in users.find("user")] == [None]
     users.set_grant(who, None, None, False, "web:admin", "test", off=True)
     assert page.account_grant(who) is None
 

@@ -108,7 +108,8 @@ def account(who: str) -> dict:
 
 def find(text: str, limit: int = FOUND) -> list[dict]:
     """Accounts whose email address or user ID contains text, for when only
-    part of it is known."""
+    part of it is known, with the title each was given and whether its jobs
+    are never charged."""
     if not billing_enabled():
         raise AdminError("Billing is off (BILLING_PROVIDERS=[]), so there are no user accounts")
     text = text.strip().lower()
@@ -117,9 +118,11 @@ def find(text: str, limit: int = FOUND) -> list[dict]:
     # The text is matched as written: % and _ are not wildcards.
     pattern = "%" + text.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
     rows = tasks.billing.read(
-        "SELECT user_id, email, minutes, monthly_minutes, developer FROM users "
-        "WHERE lower(email) LIKE ? ESCAPE '!' OR lower(user_id) LIKE ? ESCAPE '!' "
-        "ORDER BY email, user_id LIMIT ?",
+        "SELECT u.user_id, u.email, u.minutes, u.monthly_minutes, u.developer, "
+        "g.title, COALESCE(g.unlimited, 0) AS unlimited "
+        "FROM users u LEFT JOIN account_grants g ON g.email = lower(u.email) "
+        "WHERE lower(u.email) LIKE ? ESCAPE '!' OR lower(u.user_id) LIKE ? ESCAPE '!' "
+        "ORDER BY u.email, u.user_id LIMIT ?",
         (pattern, pattern, limit),
     )
     return [dict(row) for row in rows]
@@ -401,8 +404,9 @@ def run_find(args) -> None:
         print("No user matches")
         return
     print(table(
-        ["User", "Email", "Paid", "Monthly"],
-        [[row["user_id"], row["email"], row["minutes"], row["monthly_minutes"]] for row in rows],
+        ["User", "Email", "Title", "Paid", "Monthly"],
+        [[row["user_id"], row["email"], row["title"] or ("unlimited" if row["unlimited"] else "-"),
+          row["minutes"], row["monthly_minutes"]] for row in rows],
     ))
     if len(rows) == FOUND:
         print(f"\nShowing the first {FOUND}; search for more of the address.")

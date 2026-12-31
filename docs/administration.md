@@ -90,7 +90,7 @@ A user is named by email address or user ID. The email must belong to someone wh
 * **`users credit-all <minutes>`** gives every account that many paid minutes, which never expire, in one transaction with one audit entry, `users.credit_all`. It shows how many accounts there are and the minutes in all, and asks you to type `give <minutes> to all`. It only adds, at most 10000 minutes for each account, and needs a reason. Accounts made later get none. Its answer names the grant and the command that undoes it.
 * **`users grants`** lists the latest grants to every account, with their IDs and whether they were undone.
 * **`users credit-all-undo <grant>`** takes a grant back, once: from each account, the grant's minutes or the paid minutes it has left free of running jobs, whichever is less, so no balance goes below zero. Minutes already used stay used. It shows how many minutes come back and how many stay, asks first, and needs a reason; the audit log has it as `users.credit_all_undo`.
-* **`users find <text>`** lists the accounts whose email address or user ID contains the text, at least 3 characters, for when you know only part of an address. `%` and `_` are matched as written.
+* **`users find <text>`** lists the accounts whose email address or user ID contains the text, at least 3 characters, for when you know only part of an address, with the title each was given. `%` and `_` are matched as written.
 
 ## 💰 Billing
 
