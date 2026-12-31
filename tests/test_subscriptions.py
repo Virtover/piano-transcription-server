@@ -1045,6 +1045,66 @@ def test_the_admin_web_role_gives_minutes_to_all_and_never_reads_tokens(subs, mo
         assert connection.execute("SELECT product_id FROM subscriptions").fetchall() == [("sub_unlimited",)]
 
 
+@pytest.mark.skipif(not POSTGRES_URL, reason="needs PIANO_TEST_POSTGRES_URL")
+def test_the_admin_web_role_may_make_every_change_the_page_offers(subs, monkeypatch):
+    """Each change of the admin web page to the billing database, as its
+    read-write role: a table missing from ADMIN_WEB_WRITES fails here."""
+    from pathlib import Path
+    from urllib.parse import urlsplit, urlunsplit
+
+    import psycopg
+
+    from app.admin import users
+    from app.billing import Billing
+    from app.worker import tasks
+
+    _, settings, billing = subs
+    if not billing._postgres:
+        pytest.skip("PostgreSQL only")
+    secrets = Path(settings.secrets_dir) / "admin-web"
+    secrets.mkdir(parents=True, exist_ok=True)
+    (secrets / "postgres-read-write").write_text("rw-secret", encoding="utf-8")
+    (secrets / "postgres-read-only").write_text("ro-secret", encoding="utf-8")
+    owner = Billing()
+    owner._create_schema()
+    owner.credit_purchase("user", "starter", "token-1", "GPA.1")
+
+    parts = urlsplit(POSTGRES_URL)
+
+    def role_url(login):
+        return urlunsplit((parts.scheme, f"{login}@{parts.hostname}:{parts.port}", parts.path, "", ""))
+
+    settings.database.url = role_url("admin-read-write:rw-secret")
+    page = Billing(create_schema=False)
+    monkeypatch.setattr(tasks, "billing", page)
+
+    # A title: given, replaced, and ended.
+    who = "someone@example.com"
+    users.set_grant(who, "Friend", "Thanks", False, "web:admin", "test")
+    users.set_grant(who, "Unlimited", None, True, "web:admin", "test")
+    assert (page.account_grant(who)["title"], page.account_grant(who)["unlimited"]) == ("Unlimited", 1)
+    users.set_grant(who, None, None, False, "web:admin", "test", off=True)
+    assert page.account_grant(who) is None
+
+    page.adjust_minutes("user", 5, "test", "web:admin")
+    assert page.set_developer("user", True, "web:admin", "test") is True
+    notice = {"id": "notice", "content": "{}", "starts_at": int(time.time()) - 10, "ends_at": None}
+    assert page.save_announcement(notice, "web:admin", "{}", "test", False, 10) is False
+    assert page.save_announcement(notice, "web:admin", "{}", "test", True, 10) is True
+    assert page.end_announcement("notice", "web:admin", "test") is True
+    ad, images = {"id": "ad", "content": "{}"}, [("image", "image/png", b"data")]
+    assert page.save_developer_ad(ad, images, "web:admin", "{}", "test", False, 10, 10) is False
+    assert page.save_developer_ad(ad, images, "web:admin", "{}", "test", True, 10, 10) is True
+    assert page.end_developer_ad("ad", "web:admin", "test") is True
+
+    # Read-only mode may not give or end one.
+    for change in ("INSERT INTO account_grants (email, unlimited, granted_at, granted_by) VALUES ('a@b.c', 1, 1, 'x')",
+                   "UPDATE account_grants SET unlimited = 1", "DELETE FROM account_grants"):
+        with psycopg.connect(role_url("admin-read-only:ro-secret")) as connection:
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                connection.execute(change)
+
+
 def test_undoing_a_grant_never_makes_a_balance_negative(subs):
     _, settings, billing = subs
     settings.billing.free_minutes = None

@@ -1947,9 +1947,9 @@ ADMIN_WEB_ROLES = {"read-only": "admin-read-only", "read-write": "admin-read-wri
 ADMIN_WEB_SECRETS = "admin-web"
 # What each mode's role may write, beyond reading. Read-only adds only audit
 # entries and lowerings of its own access. Read-write may also cancel jobs and
-# change balances by hand, add or end announcements and developer ads: never delete
-# anything, create users, or touch purchases, which stay with the API and the
-# command line.
+# change balances by hand, give or end account titles, add or end announcements
+# and developer ads: never delete anything but a title, create users, or touch
+# purchases, which stay with the API and the command line.
 ADMIN_WEB_WRITES = {
     "read-only": {"admin_actions": "INSERT", "admin_web_caps": "INSERT"},
     "read-write": {
@@ -1962,6 +1962,9 @@ ADMIN_WEB_WRITES = {
         # monthly_minutes only to settle the jobs it cancels; developer to
         # make an account a developer's, or end that.
         "users": "UPDATE (minutes, monthly_minutes, developer)",
+        # An account's title and unlimited transcriptions; ending them
+        # deletes the row, and the audit entry stays.
+        "account_grants": "INSERT, UPDATE (title, shown_reason, unlimited, granted_at, granted_by), DELETE",
         "minute_ledger": "INSERT",
         "transcription_reservations": "UPDATE (status, charged_minutes)",
         # To stop counting the jobs of an unlimited subscription it cancels.
