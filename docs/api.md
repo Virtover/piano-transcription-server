@@ -255,6 +255,7 @@ Checking a link's length runs a video download tool. Only a few checks run at on
 A video site that receives too many requests from one address rate-limits it, asks it to prove it is not a bot, or blocks it. Asking again makes this worse, so the server stops asking:
 
 * The first such answer, to the API or a worker, turns links to that site off for every user for `VIDEO_SITE_COOLDOWN` (default 30 minutes). Each further incident in a row doubles the time, up to `VIDEO_SITE_MAX_COOLDOWN` (default 1 day). Links to other sites are not affected. YouTube's links, including `youtu.be`, count as one site.
+* With a [YouTube account](configuration.md#youtube-account), a link YouTube refuses is first read once more with the account. Its links are turned off only if YouTube refuses that too.
 * A site that times out 3 times within 5 minutes is not asked for `VIDEO_SITE_TIMEOUT_COOLDOWN` (default 2 minutes), doubling while it keeps timing out, up to `VIDEO_SITE_COOLDOWN`. One timeout answers only that request, with `Retry-After: 30`.
 * Meanwhile, links to the site and their cost are refused with `503`, `Retry-After` with the time left, and the error code `source_temporarily_unavailable`. Link jobs already queued fail with the same code without contacting the site, and their minutes are given back. Uploads work as usual.
 * When the time is up, links are read one at a time until one succeeds, so the users who waited do not reach the site all at once.

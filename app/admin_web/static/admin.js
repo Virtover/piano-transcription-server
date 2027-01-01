@@ -690,7 +690,10 @@ async function overview() {
         active.length ? el("div", { class: "chips" }, active) : el("p", { class: "secondary", text: "None active" })),
       iconCard("video", "red", "Video sites", "Refusing this server, or recovering",
         refused.length ? table([{ label: "Site", key: "site" }, { label: "State", render: (row) => badge(row.refused ? "refused" : "recovering", row.refused ? "bad" : "warn") }], refused)
-          : el("p", { class: "secondary", text: "All sites accepted" }))),
+          : el("p", { class: "secondary", text: "All sites accepted" }),
+        !state.youtube_account ? null : state.youtube_account.ok
+          ? el("p", { class: "secondary", text: `YouTube account signs in, checked ${ago(state.youtube_account.at)}` })
+          : alertBox("warn", `The YouTube account does not work: ${state.youtube_account.reason}. Sign in again and replace its cookies.`))),
   );
 }
 

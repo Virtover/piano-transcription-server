@@ -6,7 +6,7 @@ import shutil
 import time
 from pathlib import Path
 
-from app import backups, controls, job_limits, leader, maintenance, metrics, video_sites
+from app import backups, controls, job_limits, leader, maintenance, metrics, video_sites, youtube_account
 from app import disk as disk_space
 from app.admin import web
 from app.admin.common import ago, size, span
@@ -119,6 +119,7 @@ def collect() -> dict:
         "backups": backup_state,
         "maintenance": notice.as_response().model_dump() if notice else None,
         "video_sites": video_sites.states(),
+        "youtube_account": youtube_account.state(redis),
         "controls": {
             "paused": paused.value if paused else None,
             "links_off": links_off.value if links_off else None,
@@ -244,6 +245,10 @@ def render(state: dict) -> str:
         lines.append(f"Maintenance   {notice['message']}{reason}")
 
     lines.append("Video sites   " + render_video_sites(state["video_sites"], indent=14))
+    account = state["youtube_account"]
+    if account is not None:
+        text = "signs in" if account["ok"] else f"DOES NOT WORK: {account['reason']}; sign in again"
+        lines.append(f"YouTube acc.  {text}, checked {ago(account['at'])}")
 
     active = []
     controls_state = state["controls"]

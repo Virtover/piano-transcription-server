@@ -423,7 +423,7 @@ def test_disabled_services_are_skipped(default_settings):
 
     # Outside Compose, Redis has no users; that is worth a warning, not a skip.
     assert [(result.name, result.status) for result in results][0] == ("Redis users", "warn")
-    assert [result.status for result in results[1:]] == ["skip"] * 6
+    assert [result.status for result in results[1:]] == ["skip"] * 7
 
 
 def test_format_puts_hints_under_their_result():

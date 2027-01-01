@@ -291,6 +291,7 @@ def test_every_feature_marked_online_has_a_check(default_settings, monkeypatch):
     settings.tunnel.compose_profiles = "cloudflare,admin"
     settings.admin_web.mode = "read-only"
     settings.offsite.bucket, settings.error_report.url = "backups", "https://errors.example"
+    settings.secrets.youtube_cookies = "cookies"
 
     for feature in FEATURES:
         results = online_check.run_checks(settings, [feature.key])

@@ -187,6 +187,16 @@ def _tunnel_token_present(config: Settings) -> bool:
     return token.is_file() and token.stat().st_size > 0
 
 
+def _youtube_problems(config: Settings, role: str) -> list[str]:
+    from app import youtube_account
+
+    reason = youtube_account.problem(config.secrets.youtube_cookies.get_secret_value())
+    return [] if reason is None else [
+        f"The secret file {config.secrets_dir}/{youtube_account.SECRET_FILE} {reason}: export it again from a "
+        "browser signed in to YouTube"
+    ]
+
+
 # --- The table ----------------------------------------------------------------------
 
 STORAGE_SECRETS = (
@@ -420,6 +430,20 @@ FEATURES: tuple[Feature, ...] = (
         # The cleanup service has no secrets, so it sends no reports.
         roles=("api", "worker", "remote", "all"),
         how="set ERROR_REPORT_URL",
+    ),
+    Feature(
+        key="youtube_account",
+        online=True,
+        title="YouTube account",
+        summary="Once YouTube refuses the server, links are read with an account before they are turned off.",
+        switch="the secret file youtube_cookies.txt",
+        enabled=lambda config: config.secrets.youtube_cookies is not None,
+        docs="docs/configuration.md#youtube-account",
+        secrets=(Secret("youtube_cookies.txt", "The cookies.txt of a browser signed in to YouTube", kind="file"),),
+        switch_secret="youtube_cookies.txt",
+        # Only check refuses bad cookies: the server runs without them.
+        roles=("all",),
+        problems=_youtube_problems,
     ),
     Feature(
         key="metrics",

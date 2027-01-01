@@ -37,6 +37,7 @@ A basic server needs no setting: `python scripts/server.py start` runs it with e
 | Outsourcing to RunPod | `OUTSOURCE_PROVIDER=runpod` | object storage | `runpod_api_key`, optionally `runpod_read_api_key` | [Outsourcing to RunPod](runpod.md) |
 | Ensemble transcriptions | `WORKER_ENSEMBLE=true`, the default; `false` turns them off | | | [Ensemble transcriptions](architecture.md#-ensemble-transcriptions) |
 | Error reports | `ERROR_REPORT_URL` | | `error_report_token` | [Error reports](#error-reports) |
+| YouTube account | the secret file `youtube_cookies.txt` | | `youtube_cookies.txt` | [YouTube account](#youtube-account) |
 | Metrics for scaling | the secret file `metrics_token` | | `metrics_token` | [Metrics for scaling](architecture.md#-metrics-for-scaling) |
 
 `python scripts/setup.py` sets features up and turns them off; see [Setting up features](setup.md#-setting-up-optional-features). `python -m app.config features --json` lists them with their state and what is missing, for scripts and agents; `--feature outsourcing` lists only that one, by its key. `check --json` gives every problem with the settings and secret files it names, its feature, and for some a fix a script can make, such as a rename; with `--online --feature outsourcing`, it tests only that feature's services and those it needs. `validate NAME VALUE` says whether the server would accept a value. The table is `FEATURES` in `app/features.py`, which validation reads, and a test keeps this list and the blocks of `.env.example` in step with it.
@@ -305,6 +306,19 @@ A report is sent for every error the API or a worker logs, and for every job tha
 
 The reports are sent from the server to the website, so they also work when the server is reachable only through the tunnel. They cannot tell the website that the server is down: a stopped server sends nothing. The website's status monitor of `/ready` covers that.
 
+### YouTube account
+
+YouTube sometimes asks a server to prove it is not a bot, or rate-limits it. With the secret file `youtube_cookies.txt`, a link refused this way is read once more with a YouTube account. Every request is first made without the account. Only when YouTube refuses the account too are its links turned off for `VIDEO_SITE_COOLDOWN`, as [without an account](api.md#-when-a-video-site-refuses-the-server).
+
+The file holds the cookies of a signed-in browser, because YouTube accepts no email and password from `yt-dlp`:
+
+1. Open a private browser window, and sign in to YouTube with an account kept for this server. YouTube may suspend an account used for many downloads, so never use a personal one.
+2. In the same tab, open `https://www.youtube.com/robots.txt`, and export the cookies of `youtube.com` in the Netscape `cookies.txt` format, for example with a browser extension you trust.
+3. Close the private window, and do not open that session again: a browser that stays open replaces the cookies, and the exported ones stop working.
+4. Give the file to `python scripts/setup.py youtube_account`, which keeps only YouTube's cookies, or save it as `secrets/youtube_cookies.txt`. Then restart the server.
+
+Anyone with the file is signed in to the account; delete the exported copy. The server checks the account after each start and once a day, by reading YouTube's start page with its cookies; `check --online` does the same at once. When YouTube no longer accepts them, `python scripts/admin.py status` and the admin web page's overview say so, one [error report](#error-reports) is sent, and links work as without an account: export the cookies again. The server never signs in by itself: Google stops scripted sign-ins with a check by phone or code, and may lock the account. In a [home cluster](cluster.md) only the hub has the account; its nodes read links without it.
+
 ### Home cluster
 
 A device of a [home cluster](cluster.md) sets these in its `node.env`, which `python scripts/server.py join` writes; the hub's own services are the node `hub`. Everything else a node takes from the hub, except what depends on the device itself, as below.
@@ -366,6 +380,7 @@ Put each secret in `./secrets` as a file named after the setting. Compose mounts
 | File | Used for |
 | --- | --- |
 | `google_play_service_account.json` | Google Play service-account JSON key, used to verify purchases and read the product catalog. |
+| `youtube_cookies.txt` | Optional. The cookies of a browser signed in to YouTube, in the Netscape cookies.txt format. See [YouTube account](#youtube-account). |
 | `stripe_api_key` | In the folder `stripe`: Stripe's restricted API key. See [Stripe billing](stripe-billing.md). |
 | `stripe_webhook_secret` | In the folder `stripe`: the signing secret of Stripe's webhook. |
 | `runpod_api_key` | RunPod API key, restricted to the transcription endpoint. It runs, follows, and cancels jobs. |

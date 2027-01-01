@@ -46,6 +46,7 @@ from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs" / "configuration.md"
+YOUTUBE_COOKIES = "youtube_cookies.txt"
 WIDTH = 78
 
 
@@ -181,7 +182,20 @@ def read_secret_source(path: Path, name: str) -> tuple[str, str | None]:
             json.loads(text)
         except ValueError as error:
             return "", f"{path} is not valid JSON ({getattr(error, 'msg', error)}): download it again."
+    if name == YOUTUBE_COOKIES:
+        text = youtube_lines(text)
+        if "\tLOGIN_INFO\t" not in text:
+            return "", (f"{path} holds no cookies of a browser signed in to YouTube, in the Netscape cookies.txt "
+                        "format: sign in, then export the cookies of youtube.com.")
     return text, None
+
+
+def youtube_lines(text: str) -> str:
+    """A cookies.txt with YouTube's cookies only: an export may hold those of
+    every site the browser is signed in to, which the server must not get."""
+    kept = [line for line in text.splitlines()
+            if re.match(r"(#HttpOnly_)?\.?([a-z0-9-]+\.)*youtube\.com\t", line, re.IGNORECASE)]
+    return "\n".join(["# Netscape HTTP Cookie File", *kept])
 
 
 def comment_above(lines: list[str], name: str) -> list[str]:
@@ -1060,7 +1074,7 @@ class Setup:
             return None
         if facts["kind"] == "secret":
             description = _plain((facts.get("docs") or {}).get("description") or "")
-            kind = "file" if name.endswith(".json") else "value"
+            kind = "file" if name.endswith((".json", ".txt")) else "value"
             return "secret", {"name": name, "description": description, "kind": kind, "optional": True}, None
         if facts["kind"] != "setting":
             return None

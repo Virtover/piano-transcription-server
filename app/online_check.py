@@ -683,6 +683,29 @@ def check_error_report(config, http=requests) -> Result:
     return Result("Error reports", "ok", f"{url} accepted a test report")
 
 
+# --- YouTube account --------------------------------------------------------
+
+def check_youtube_account(config, http=requests) -> Result:
+    """YouTube's start page, read with the account's cookies, says whether
+    they still sign in. No video is read."""
+    from app import youtube_account
+
+    name = "YouTube account"
+    hint = f"Export {youtube_account.SECRET_FILE} again; see YouTube account in docs/configuration.md."
+    text = config.secrets.youtube_cookies.get_secret_value()
+    reason = youtube_account.problem(text)
+    if reason is not None:
+        return Result(name, "fail", f"the secret file {reason}", hint)
+    try:
+        signed_in = youtube_account.signs_in(text, http)
+    except Exception as error:
+        return Result(name, "fail", f"YouTube cannot be reached: {type(error).__name__}")
+    if signed_in is None:
+        return Result(name, "warn", "YouTube's answer does not say whether the cookies sign in")
+    return Result(name, "ok", "the cookies sign in") if signed_in else Result(
+        name, "fail", "YouTube no longer accepts the cookies", hint)
+
+
 # --- Redis users ------------------------------------------------------------
 
 REDIS_USERS_HINT = "Start the stack with python scripts/server.py start, which creates secrets/redis; see redis/users.acl."
@@ -916,6 +939,8 @@ def run_checks(config, features: Collection[str] | None = None) -> list[Result]:
         Result("Off-site backups", "skip", "OFFSITE_BACKUP_BUCKET is not set"))
     add("error_reports", bool(config.error_report.url), lambda: check_error_report(config),
         Result("Error reports", "skip", "ERROR_REPORT_URL is not set"))
+    add("youtube_account", config.secrets.youtube_cookies is not None, lambda: check_youtube_account(config),
+        Result("YouTube account", "skip", "there is no secret file youtube_cookies.txt"))
     for key in sorted(wanted or ()):
         if not any(result.feature == key for result in results):
             title = BY_KEY[key].title

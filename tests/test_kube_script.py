@@ -701,7 +701,7 @@ def test_restore_on_the_test_cluster_names_its_own_database(project):
 # --- Kept in step ----------------------------------------------------------------------------------------
 
 def test_the_secrets_are_the_ones_the_server_reads():
-    known = set(config.SecretSettings.model_fields) | {"google_play_service_account.json", "redis_ca.crt", "postgres_ca.crt"}
+    known = set(config.SecretSettings.model_fields) | {"google_play_service_account.json", "youtube_cookies.txt", "redis_ca.crt", "postgres_ca.crt"}
 
     assert {file.key for file in kube_script.CLUSTER_SECRET_FILES["piano-secrets"]} <= known
     assert {file.key for file in kube_script.LOCAL_SECRET_FILES["piano-secrets"]} <= known

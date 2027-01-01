@@ -579,6 +579,9 @@ class SecretSettings(BaseSettings):
         default=None,
         validation_alias="google_play_service_account.json",
     )
+    # Optional. The cookies.txt of a browser signed in to YouTube, used once
+    # YouTube refuses the server without an account (app/youtube_account.py).
+    youtube_cookies: SecretStr | None = Field(default=None, validation_alias="youtube_cookies.txt")
     runpod_api_key: SecretStr | None = None
     # Optional. A Restricted key cannot use RunPod's management API, so
     # reading the endpoint's settings needs a separate key with read access.
@@ -604,6 +607,19 @@ class SecretSettings(BaseSettings):
 
     @classmethod
     def settings_customise_sources(cls, settings_cls, init_settings, env_settings, dotenv_settings, file_secret_settings):
+        read = file_secret_settings.get_field_value
+
+        def read_field(field, name):
+            try:
+                return read(field, name)
+            except (OSError, UnicodeDecodeError):
+                # The YouTube account is only a fallback: its file never
+                # keeps a service from starting. check reports this text.
+                if name != "youtube_cookies":
+                    raise
+                return "unreadable", field.validation_alias, False
+
+        file_secret_settings.get_field_value = read_field
         return init_settings, file_secret_settings
 
 

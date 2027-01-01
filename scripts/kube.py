@@ -156,6 +156,7 @@ CLUSTER_SECRET_FILES: dict[str, list[SecretFile]] = {
         SecretFile("metrics_token", Path("metrics_token"), needed=True,
                    description="the token KEDA reads /metrics with", generated=True),
         SecretFile("google_play_service_account.json", Path("google_play_service_account.json")),
+        SecretFile("youtube_cookies.txt", Path("youtube_cookies.txt")),
         SecretFile("runpod_api_key", Path("runpod_api_key")),
         SecretFile("runpod_read_api_key", Path("runpod_read_api_key")),
         SecretFile("server_password", Path("server_password")),

@@ -100,7 +100,8 @@ def download_audio(
     captions: CaptionTrack | None = None,
 ) -> DownloadedAudio:
     """Download with the info the API saved when it checked the video, so
-    the site is asked once per job. Without recent info, or if its links no
+    the site is asked once per job, and once more with the YouTube account
+    if it refuses (video_sites.ask). Without recent info, or if its links no
     longer work, yt-dlp asks the site once more: never after the site
     refused this server, or said the video cannot be read. With captions,
     the same run writes that track beside the audio (app.lyrics)."""
@@ -113,7 +114,7 @@ def download_audio(
         try:
             result = download_from_site(
                 site, ["--load-info-json", str(info_path)], output_dir, cancellation_callback, paced=False,
-                captions=captions,
+                captions=captions, account_source=["--", safe_url],
             )
         except SourceError as error:
             # Only an unexplained failure, such as expired audio links.
@@ -190,10 +191,12 @@ def download_from_site(
     cancellation_callback: CancellationCallback | None = None,
     paced: bool = True,
     captions: CaptionTrack | None = None,
+    account_source: list[str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """run_yt_dlp once site may be contacted, in one of its download places;
     see app.video_sites. Its failures become SourceErrors that say what went
-    wrong.
+    wrong. account_source replaces source for the request with the YouTube
+    account: saved info was read without it.
 
     captions, a track to write beside the audio, adds one request to the
     site within the same run, its place, and its breaker: the run is then
@@ -205,12 +208,16 @@ def download_from_site(
         captions = None
     paced = paced or captions is not None
     with video_sites.access(site, SITE_WAIT, paced=paced, download=True, cancelled=cancellation_callback):
-        try:
-            result = run_yt_dlp(source, output_dir, cancellation_callback, captions=captions)
-        except subprocess.CalledProcessError as error:
-            raise video_sites.failure(site, error) from error
+        def run(account_options: list[str]) -> subprocess.CompletedProcess[str]:
+            if not account_options:
+                return run_yt_dlp(source, output_dir, cancellation_callback, captions=captions)
+            remove_downloads(output_dir)
+            return run_yt_dlp([*account_options, *(account_source or source)], output_dir, cancellation_callback,
+                              captions=captions)
+
+        result, account_used = video_sites.ask(site, run, SITE_WAIT, cancellation_callback)
         if captions is not None:
-            video_sites.caption_failure(site, result.stderr)
+            video_sites.caption_failure(site, result.stderr, account_used)
         return result
 
 

@@ -7,6 +7,9 @@ and every worker share it:
   and their cost, are refused with 503 until it closes; other sites and
   uploads are unaffected. Each incident in a row doubles the cooldown, from
   VIDEO_SITE_COOLDOWN up to VIDEO_SITE_MAX_COOLDOWN.
+* With a YouTube account (app.youtube_account), a request YouTube refused is
+  first made once more with it (`ask`); the breaker opens only if YouTube
+  refuses that too. Every request starts without the account.
 * TIMEOUT_LIMIT timeouts within TIMEOUT_WINDOW open it for a shorter time,
   from VIDEO_SITE_TIMEOUT_COOLDOWN, doubling up to VIDEO_SITE_COOLDOWN. A
   single timeout does not.
@@ -33,11 +36,13 @@ import subprocess
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from typing import TypeVar
 from urllib.parse import urlsplit
 
 from redis import Redis
 from redis.exceptions import WatchError
 
+from app import youtube_account
 from app.config import settings
 from app.slots import LeasedSlot
 from app.errors import (
@@ -57,6 +62,7 @@ logger = logging.getLogger(__name__)
 redis = Redis.from_url(settings.service.redis_url, decode_responses=True, **settings.service.redis_options())
 
 CancellationCallback = Callable[[], bool]
+Result = TypeVar("Result")
 
 # Keys are PREFIX + site + ":" + one of the names below.
 PREFIX = "video_sites:"
@@ -87,6 +93,7 @@ INCIDENTS = "incidents"
 POLL_INTERVAL = 0.5
 BUSY_RETRY_AFTER = 5
 
+EXPIRED_REASON = "YouTube no longer accepts its cookies"
 BUSY_MESSAGE = "Too many videos are being checked; try again in a moment"
 UNSUPPORTED_MESSAGE = "This link cannot be transcribed; upload the file instead"
 
@@ -177,15 +184,67 @@ def _key(site: str, name: str, address: str | None = None) -> str:
     return f"{PREFIX}{scope(site, address)}:{name}"
 
 
-def failure(site: str, error: subprocess.CalledProcessError | subprocess.TimeoutExpired) -> SourceError:
+def is_limit(site: str, text: str | None) -> bool:
+    """Whether yt-dlp's messages say that site rate-limits this server or
+    asks it to prove it is not a bot."""
+    limited_here = LIMITED_BY_SITE.get(site)
+    return bool(LIMITED_ANYWHERE.search(text or "") or (limited_here and limited_here.search(text or "")))
+
+
+def ask(
+    site: str,
+    run: Callable[[list[str]], Result],
+    wait: float,
+    cancelled: CancellationCallback | None = None,
+) -> tuple[Result, bool]:
+    """run(options), a yt-dlp call within `access`, first without an account.
+    If YouTube refuses it and there is an account, once more with the
+    options that use it, at the site's next start time, up to `wait` seconds
+    away. Returns run's result and whether the account was used; raises a
+    SourceError if both fail. A broken account changes nothing else: unless
+    its answer is about the video, the first refusal stands, as without one."""
+    try:
+        return run([]), False
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        refused = isinstance(error, subprocess.CalledProcessError) and is_limit(site, error.stderr)
+        cookies = youtube_account.cookies_text() if refused and site == youtube_account.SITE else None
+        if cookies is None:
+            raise failure(site, error) from error
+        refusal_error = error
+    logger.warning("%s refused this server (%s); asking once more with the account",
+                   site, (yt_dlp_reason(refusal_error.stderr) or "rate limited")[:200])
+    _wait_for_start(site, time.monotonic() + wait, cancelled)
+    try:
+        with youtube_account.cookie_options(cookies) as options:
+            result = run(options)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as error:
+        stderr = getattr(error, "stderr", None) or ""
+        if not is_limit(site, stderr) and (UNAVAILABLE.search(stderr) or UNSUPPORTED.search(stderr)):
+            raise failure(site, error) from error
+        expired = youtube_account.EXPIRED.search(stderr)
+        if expired:
+            youtube_account.report(redis, EXPIRED_REASON)
+        elif not is_limit(site, stderr):
+            logger.warning("The request with the YouTube account failed (%s: %s)",
+                           type(error).__name__, (yt_dlp_reason(stderr) or "no reason given")[:200])
+        note = "the account's cookies have expired; " if expired else "also with the account; "
+        raise failure(site, refusal_error, note) from error
+    if youtube_account.EXPIRED.search(getattr(result, "stderr", None) or ""):
+        youtube_account.report(redis, EXPIRED_REASON)
+    return result, True
+
+
+def failure(
+    site: str, error: subprocess.CalledProcessError | subprocess.TimeoutExpired, note: str = "",
+) -> SourceError:
     """The error to raise for a failed yt-dlp call to site. A rate limit or
-    bot check opens the site's breaker, and so do repeated timeouts."""
+    bot check opens the site's breaker, and so do repeated timeouts. note
+    goes before the reason administrators see."""
     if isinstance(error, subprocess.TimeoutExpired):
         return _timed_out(site)
     stderr = error.stderr or ""
-    limited_here = LIMITED_BY_SITE.get(site)
-    if LIMITED_ANYWHERE.search(stderr) or (limited_here and limited_here.search(stderr)):
-        cooldown = open_breaker(site, LIMITED, yt_dlp_reason(stderr) or "rate limited")
+    if is_limit(site, stderr):
+        cooldown = open_breaker(site, LIMITED, note + (yt_dlp_reason(stderr) or "rate limited"))
         return SourceTemporarilyUnavailable(refused_message(site), retry_after=cooldown)
     if UNAVAILABLE.search(stderr):
         return SourceVideoUnavailable(public_message(error))
@@ -202,17 +261,18 @@ def recovering(site: str) -> bool:
     return bool(redis.exists(_key(site, RECOVERING)))
 
 
-def caption_failure(site: str, stderr: str | None) -> bool:
+def caption_failure(site: str, stderr: str | None, account_used: bool = False) -> bool:
     """After a download that went on without its captions (yt-dlp's warning
     "Unable to download video subtitles"): whether they failed. A rate limit
-    or bot check there opens the site's breaker, as a download's would; the
-    captions are never asked for again."""
+    or bot check there opens the site's breaker, as a download's would,
+    unless there is an account the site has not refused; the captions are
+    never asked for again."""
     failed = [line for line in (stderr or "").splitlines() if "Unable to download video subtitles" in line]
     if not failed:
         return False
     text = "\n".join(failed)
-    limited_here = LIMITED_BY_SITE.get(site)
-    if LIMITED_ANYWHERE.search(text) or (limited_here and limited_here.search(text)):
+    account_left = not account_used and site == youtube_account.SITE and youtube_account.cookies_text() is not None
+    if is_limit(site, text) and not account_left:
         open_breaker(site, LIMITED, yt_dlp_reason(text) or "rate limited")
     else:
         logger.info("%s: captions not downloaded (%s)", site, (yt_dlp_reason(text) or "unknown reason")[:200])

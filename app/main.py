@@ -106,6 +106,21 @@ def monitor_backup_health(leader: Leadership | None = None) -> None:
             logger.exception("Could not monitor off-site backup health")
 
 
+def watch_youtube_account(leader: Leadership | None = None) -> None:
+    """Check daily, and soon after a start, that the YouTube account still
+    signs in (app.youtube_account): the panel shows it, and the first
+    failure is an error report."""
+    from app import youtube_account
+
+    while True:
+        wait_for_lead(leader)
+        try:
+            youtube_account.check(transcription_routes.redis)
+        except Exception:
+            logger.exception("Could not check the YouTube account")
+        time.sleep(youtube_account.CHECK_INTERVAL)
+
+
 def watch_abandoned_jobs(leader: Leadership | None = None) -> None:
     """Fail and refund processing jobs whose worker stopped, for example
     after a crash, while the API keeps running, send to RunPod the queued
@@ -448,6 +463,7 @@ def sync_billing_catalog() -> None:
     enable_transcription_submissions()
     threading.Thread(target=backup_billing_database, args=(leadership,), daemon=True).start()
     threading.Thread(target=monitor_backup_health, args=(leadership,), daemon=True).start()
+    threading.Thread(target=watch_youtube_account, args=(leadership,), daemon=True).start()
     threading.Thread(target=watch_abandoned_jobs, args=(leadership,), daemon=True).start()
     # On every replica: each may have a data disk of its own.
     threading.Thread(target=disk.watch, daemon=True).start()

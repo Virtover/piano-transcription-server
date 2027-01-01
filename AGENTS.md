@@ -45,6 +45,7 @@ python scripts/kube.py restart 5m                               # server.py's an
 | `app/sheet_music.py`, `app/api/routes/sheet_music.py` | Sheet music of any MIDI file (`POST /api/sheet-music`): bars from the tempo map, a sixteenth grid, two staves, the score as JSON for the app or MusicXML; bounded for untrusted files |
 | `app/chords.py` | The chord chart that comes with sheet music: key, tempo, chords by beat (a Viterbi pass over chord templates), and guessed sections; bars only where the file is metered |
 | `app/chord_model.py`, `app/chord_model.npz`, `scripts/train_chord_model.py` | The learned chord model the chart's Viterbi pass mixes with its templates: a small GRU run in numpy, weights pinned by SHA-256, trained (with PyTorch, off the server) on POP909 and the evaluation songs |
+| `app/youtube_account.py` | The YouTube account of `secrets/youtube_cookies.txt`: `video_sites.ask` makes a request YouTube refused once more with it, never the first; the breaker opens only if that is refused too |
 | `app/video_check.py` | Reading a video's length with yt-dlp, by the API or, while a site refuses the hub's address, by a node |
 | `docker-compose.hub.yml`, `docker-compose.node.yml`, `scripts/nodes.py`, `redis/node.acl` | The hub's published services; a node's worker; the host side of hub setup, invites, and join; a node's Redis rules |
 | `docker-compose.cpu.yml` | The worker without a GPU, on a machine without one (a VPS hub): `WORKER_PROCESSOR=cpu` in `.env`, which `scripts/server.py` detects once and keeps `COMPOSE_FILE` in step with |

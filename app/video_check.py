@@ -12,6 +12,7 @@ import json
 import logging
 import math
 import subprocess
+import time
 import uuid
 from typing import Any
 
@@ -28,6 +29,12 @@ from app.url_safety import YT_DLP_SAFETY_OPTIONS, ensure_safe_source_url
 logger = logging.getLogger(__name__)
 
 METADATA_WAIT = 10
+CHECK_TIMEOUT = 60
+# For a check that YouTube refused and that is made again with the account:
+# its wait for a start, and its least time. The whole stays below the API's
+# CHECKING_TTL.
+ACCOUNT_WAIT = 5
+MIN_ACCOUNT_TIMEOUT = 10
 # How long the API waits for a node's answer, beyond the check's own minute.
 DELEGATED_WAIT = 80
 REPLY_TTL = 120
@@ -53,12 +60,16 @@ def read_video_info(redis: Redis, safe_url: str, take_slot: bool = True) -> dict
         raise SourceBusy(video_sites.BUSY_MESSAGE, retry_after=5)
     try:
         with video_sites.access(site, METADATA_WAIT):
-            try:
-                result = subprocess.run(
+            # A second request, with the account, shares the check's minute.
+            deadline = time.monotonic() + CHECK_TIMEOUT
+
+            def run(account_options: list[str]) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
                     [
                         "yt-dlp",
                         *YT_DLP_SAFETY_OPTIONS,
                         *video_sites.YT_DLP_SITE_OPTIONS,
+                        *account_options,
                         "--dump-single-json",
                         "--no-download",
                         "--",
@@ -67,10 +78,11 @@ def read_video_info(redis: Redis, safe_url: str, take_slot: bool = True) -> dict
                     check=True,
                     capture_output=True,
                     text=True,
-                    timeout=60,
+                    timeout=max(MIN_ACCOUNT_TIMEOUT, deadline - time.monotonic()),
                 )
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
-                raise video_sites.failure(site, error) from error
+
+            try:
+                result, _ = video_sites.ask(site, run, ACCOUNT_WAIT)
             except OSError as error:
                 raise SourceError("Unable to read video metadata") from error
         info = json.loads(result.stdout)

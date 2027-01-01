@@ -44,6 +44,7 @@ The first thing to look at when users say the server is slow:
 * **Disk:** space used by job files, and space free on the data volume. With Docker Desktop (Windows and macOS), the volume is in Docker's virtual disk, so the free space and total are that disk's limit, about 1 TB by default, not the host's drive: check the drive itself, where the virtual disk grows.
 * **Backups:** how many billing backups are on this disk and the age of the newest; with off-site copies on, when the last copy succeeded, or why it failed.
 * **Maintenance:** a pending restart or shutdown, from `scripts/server.py`.
+* **YouTube account:** with a [YouTube account](configuration.md#youtube-account), whether it still signs in, and when that was checked.
 * **Video sites:** for each site with something to report, whether its links are refused because it rate-limited this server or stopped answering, for how long and why, or whether they are read one at a time to recover; downloads running; and how many incidents there were. See [When a video site refuses the server](api.md#-when-a-video-site-refuses-the-server).
 * **Controls:** active [limits](#-limits).
 

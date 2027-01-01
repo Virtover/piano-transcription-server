@@ -227,6 +227,7 @@ CI runs as an ordinary user, not root, so code must not write to the container p
 | `test_outsource_capacity.py` | `OUTSOURCE_MAX_CONCURRENCY`: the default, fixed values, and `auto` from RunPod's max workers and the reported requests per worker. |
 | `test_outsource_clients.py` | The RunPod client, S3 storage, and the handler's input checks and download limits. |
 | `test_runpod_handler.py` | The RunPod handler with the real model: concurrent requests share one batch, and bad requests fail alone. Needs the RunPod image (see below). |
+| `test_youtube_account.py` | The YouTube account: never used first, once after a refusal, links off only when it is refused too, its cookies kept to YouTube's own and out of commands, and its checks. |
 | `test_video_info.py` | One request to the video site per job: the saved video information, its age limit, the retry when its links fail, and real `yt-dlp` downloading from saved information. |
 | `test_audio_download.py` | The yt-dlp and ffmpeg commands: no generic extractor, conversion only by the restricted ffmpeg, and audio cut at the charged duration. |
 | `test_errors.py` | Job errors as users see them: no command lines or paths, and yt-dlp's reason when it gives one. |
