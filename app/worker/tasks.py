@@ -13,7 +13,7 @@ from dramatiq.brokers.redis import RedisBroker
 from redis import Redis
 from redis.exceptions import WatchError
 
-from app import clips, cluster, error_report, job_limits, lyrics, variants
+from app import clips, cluster, error_report, job_limits, lyrics, stages, variants
 from app.job_storage import WORK_FOLDER, bucket, delete_job_files, job_dir, stored_result, storage, uses_bucket
 from app.job_storage import workspace_job_id
 from app.config import settings
@@ -990,6 +990,7 @@ def run_job(
     requeued = False
     claimed = False
     place = None
+    times = None
     lease = JobLease(job_id)
     try:
         if backend == "local" and model_places is not None:
@@ -1006,6 +1007,7 @@ def run_job(
         lease.start()
         record_job(job_id)
         started = time.monotonic()
+        times = stages.start()
         output_dir.mkdir(parents=True, exist_ok=True)
         storage().fetch_inputs(job_id, output_dir)
         stored = redis.hgetall(job_key(job_id))
@@ -1031,13 +1033,15 @@ def run_job(
         # The piano levels of the result, piano and ensemble jobs alike.
         made = context.levels
         if made is None and backend == "local":
-            made = variants.make_levels(midi_path, output_dir, job_id)
+            with stages.stage("levels"):
+                made = variants.make_levels(midi_path, output_dir, job_id)
         # A RunPod endpoint on an older image returned none: the job is
         # completed with its raw result, and they follow (levels_later).
         levels_later = made is None
-        stored_variants = variants.stored_field(store_levels(job_id, output_dir, made or []))
-        has_lyrics = store_lyrics(job_id, output_dir) if context.captions is not None else False
-        reference = storage().save_result(job_id, midi_path)
+        with stages.stage("store"):
+            stored_variants = variants.stored_field(store_levels(job_id, output_dir, made or []))
+            has_lyrics = store_lyrics(job_id, output_dir) if context.captions is not None else False
+            reference = storage().save_result(job_id, midi_path)
         if not complete_job(job_id, midi_path, reference, lease.token, stored_variants, has_lyrics):
             if superseded(job_id, lease.token):
                 # Another attempt owns the job; it writes its own result.
@@ -1098,6 +1102,9 @@ def run_job(
         record_job(job_id)
         storage().discard_inputs(job_id, output_dir)
     finally:
+        if times is not None:
+            stages.stop()
+            logger.info("Job %s (%s) took %s", job_id, backend, times.summary())
         if backend == "local":
             from app import memory
 

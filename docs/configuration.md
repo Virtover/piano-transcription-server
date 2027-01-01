@@ -128,7 +128,7 @@ Prints what a setting or secret is without reading the code and this page: the f
 | `WORKER_CPU_MEMORY_PER_JOB_GIB` | `2.0` | RAM estimated for each additional concurrent CPU transcription job when CPU `WORKER_BATCH_SIZE=auto` estimates capacity. Increase it if CPU jobs cause memory pressure; decrease it only when measurements show more jobs fit. It does not affect GPU batching. |
 | `WORKER_CPU_ENSEMBLE_MEMORY_GIB` | `3.0` | RAM estimated for each concurrent CPU ensemble job. With `WORKER_ENSEMBLE` on, the CPU estimate uses the larger of this and `WORKER_CPU_MEMORY_PER_JOB_GIB`, because any thread may run an ensemble job. It does not affect GPU batching. Was `WORKER_CPU_ARRANGEMENT_MEMORY_GIB`. |
 | `WORKER_BATCH_SIZE` | `auto` | Maximum jobs combined into one model batch. `auto` uses each GPU's job capacity, or the lower of CPU thread capacity and the available-RAM estimate on CPU. A number is lowered to a GPU's capacity. In CPU mode, it is also the number of worker threads. See [below](#choosing-other-values). |
-| `WORKER_BATCH_TIMEOUT` | `2s` | Maximum wait for more jobs before running a partial batch. |
+| `WORKER_BATCH_TIMEOUT` | `2s` | Maximum wait for jobs that are reading their audio, before running a partial batch. A job alone does not wait. |
 | `WORKER_MAX_CONCURRENCY` | `auto` | Optional cap on concurrent GPU jobs. It can only lower the capacity calculated from VRAM. |
 | `WORKER_MIN_FREE_RAM_GIB` | `1` | RAM in GiB always left free for a local worker (`app/memory.py`). A job starts only when its need, estimated from its mode and length (about 0.15 GiB plus 0.5 MiB a second for piano; 0.35 GiB plus 0.12 MiB a second, up to an hour, for ensemble, plus 40 MiB and 0.018 MiB a second for either mode's piano levels; plus 0.9 or 1.7 GiB the first time a worker runs that kind of job), beside what the running jobs reserved, leaves this free; otherwise it is offered again every 30 s, here or to another device. A job with no other job running here always starts. Free RAM is the container's own when it has a limit (`WORKER_MEMORY_LIMIT`, or a Kubernetes limit), without the file cache, and never more than the machine has available. `0` keeps nothing free. |
 | `WORKER_TEMPO_MAP` | `true` | Give the MIDI the beats and bars of the recording: a tempo change at every beat, one quarter note each, and time signatures from the downbeats. Notes keep their timing. See [Tempo map](architecture.md#-tempo-map). `false` writes everything at a fixed 120 BPM. On RunPod, set it on the endpoint. |
@@ -567,15 +567,15 @@ Without a usable GPU, or with `WORKER_ENFORCE_CPU=true`, the batch size is the n
 * The worker log shows the result at startup, for example `GPU 0: up to 5 job(s), batch 5, 8.00 GiB, 5.84 GiB free now`. `python -m app.config check` shows `auto` because the capacity is only known on the worker.
 * Values below the capacity leave capacity unused: jobs that arrive while a batch runs wait until the whole batch finishes.
 * Larger batches give more total throughput, with diminishing returns. In the table above, going from 4 to 6 jobs saves only about 5% time per job. Each job also progresses more slowly, because every step processes one segment for every job in the batch.
-* A batch starts early only when it is full, so with a large value each batch waits the full `WORKER_BATCH_TIMEOUT`.
+* A batch starts as soon as it is full or no other job is reading its audio, and after `WORKER_BATCH_TIMEOUT` at the latest.
 * `WORKER_BATCH_SIZE=6` gives the behavior of earlier versions.
 
 **Running out of GPU memory.** Another program can take VRAM while a batch runs, which is common on a desktop or under WSL. When a batch runs out of GPU memory, the worker frees memory, splits the unfinished jobs in half, and retries each half from the start. Progress shown to users does not go backwards during a retry. The GPU's batch size is then lowered to the size that was retried for 10 minutes, and the worker logs `cuda:0 ran out of memory; batch size lowered from 4 to 2 for 10 minutes`. A single job that still does not fit fails with `The GPU ran out of memory for this transcription`, or goes to RunPod once if outsourcing is on. No restart is needed.
 
 **`WORKER_BATCH_TIMEOUT`** (default `2s`)
 
-* Longer: more jobs can join a batch when requests arrive close together, which helps throughput, but every batch starts later.
-* Shorter: lower latency for single jobs, but jobs arriving a moment later wait for the next batch.
+* Longer: a batch waits longer for jobs that are still reading their audio, which helps throughput, but it starts later. A job alone never waits.
+* Shorter: a batch starts sooner, but jobs arriving a moment later wait for the next one.
 
 **`WORKER_MAX_CONCURRENCY`** (default `auto`)
 
