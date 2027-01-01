@@ -30,6 +30,7 @@ import torch
 
 from app.config import settings
 from app.errors import UserFacingError
+from app.stages import stage
 from app.transcription.batching import GpuOutOfMemory
 from app.transcription.budget import StepCancelled
 from app.transcription.cancellation import TranscriptionCancelled
@@ -288,13 +289,15 @@ def transcribe_ensemble_file(
             progress_callback(max(0.15, min(0.15 + 0.80 * model_progress, 0.95)))
 
     stats: dict = {}
-    tracks, info = transcribe_ensemble(audio, sample_rate, source_rate, device, report, cancellation_callback, stats,
-                                       output_path.parent)
+    with stage("model"):
+        tracks, info = transcribe_ensemble(audio, sample_rate, source_rate, device, report, cancellation_callback, stats,
+                                           output_path.parent)
     if model_done_callback:
         model_done_callback()
     if progress_callback:
         progress_callback(0.96)
-    write_result(tracks, output_path, audio, sample_rate, device)
+    with stage("tempo"):
+        write_result(tracks, output_path, audio, sample_rate, device)
     logger.info("Ensemble on %s: %d tracks, %d notes, %.0f s of audio in %.1f s (%s)", device, len(tracks),
                 sum(len(t.notes) for t in tracks), len(audio) / sample_rate, stats.get("model_s", 0.0),
                 {k: (round(v, 2) if isinstance(v, float) else v) for k, v in stats.items() if k != "model_s"})

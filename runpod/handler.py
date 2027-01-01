@@ -116,11 +116,14 @@ def transcribe_job(job: dict) -> dict:
     """Handle one request. Runs in a thread; the batcher combines requests
     that arrive within WORKER_BATCH_TIMEOUT of each other."""
     started = time.monotonic()
+    arrival = None
     try:
         audio_url, job_id = validate_input(job.get("input"), settings.storage.endpoint)
         ensemble, source_rate = requested_ensemble(job["input"])
         if ensemble and ENSEMBLE_DEVICE is None:
             raise InvalidInput("Ensemble jobs are off on this endpoint: set WORKER_ENSEMBLE=true")
+        if not ensemble:
+            arrival = BATCHER.expect()
         with tempfile.TemporaryDirectory() as directory:
             audio_path = Path(directory) / "audio.flac"
             size = download(audio_url, audio_path, int(settings.outsource.max_audio_mb * 1024 * 1024))
@@ -140,7 +143,7 @@ def transcribe_job(job: dict) -> dict:
                 note_count = sum(len(track.notes) for track in tracks)
             else:
                 model_audio = audio_for_model(MODEL, sample_rate, audio)
-                events = BATCHER.submit(model_audio, Progress(job), None)
+                events = BATCHER.submit(model_audio, Progress(job), None, arrival)
                 transcribed = time.monotonic()
                 # Beat tracking on the GPU, in memory its job capacity reserves.
                 write_midi(events, midi_path, model_audio, MODEL.fs, DEVICE)
@@ -186,6 +189,9 @@ def transcribe_job(job: dict) -> dict:
     except Exception as error:
         logger.exception("Transcription failed")
         return {"error": f"Transcription failed on the remote worker ({error_summary(error)})"}
+    finally:
+        if arrival is not None:
+            arrival.end()
 
 
 async def handler(job: dict) -> dict:

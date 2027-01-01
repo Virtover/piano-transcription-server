@@ -39,6 +39,10 @@ Every request to a video site, from the API or a worker, goes through `app/video
 
 The Transkun checkpoint detects sustain-pedal events separately instead of automatically extending note durations until pedal release. Progress during model execution is an estimate because the Transkun command does not expose exact per-segment progress.
 
+### ⏱️ Stage times
+
+When a job ends, completed or not, the worker logs how long its stages took, such as `Job 1f0c... (local) took 9.1 s: download 1.9, convert 0.4, model 5.6, tempo 0.6, levels 0.3, store 0.1, other 0.2`. `model` includes waiting for other jobs on the GPU; for a job on RunPod, its time there is in `other`. The line has the job's ID and seconds only, never a link, title, or user, and nothing is stored: `docker compose logs worker` shows it.
+
 ### 🥁 Tempo map
 
 Transkun gives every note's time in seconds; by itself the MIDI file would be at a fixed 120 BPM, so in a notation program or DAW the bar lines would not follow the music. `app/transcription/tempo.py` gives it the beats and bars of the recording (`WORKER_TEMPO_MAP`, on by default):

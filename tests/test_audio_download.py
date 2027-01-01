@@ -99,9 +99,7 @@ def test_upload_is_converted_up_to_the_paid_duration(processes, tmp_path, monkey
     assert prepared.metadata["duration"] == 60
 
 
-def test_fetch_audio_passes_the_paid_duration(processes, tmp_path, monkeypatch):
-    monkeypatch.setattr(audio.time, "sleep", lambda seconds: None)
-
+def test_fetch_audio_passes_the_paid_duration(processes, tmp_path):
     audio.fetch_audio(tmp_path, source_url="https://youtube.com/watch?v=1", max_seconds=90)
 
     assert option(processes[1], "-t") == f"{90 + audio.DURATION_TOLERANCE:.3f}"

@@ -35,7 +35,9 @@ from app.transcription.batching import (
     wait_for,
 )
 from app.config import settings
+from app.stages import stage
 from app.transcription.budget import DeviceBudget, StepCancelled, device_budget
+from app.transcription.semicrf import install as install_decoder
 from app.transcription.tempo import add_tempo_map, preload_tracker
 from app.transcription.device import (
     ensemble_fits,
@@ -52,8 +54,14 @@ from app.transcription.device import (
 
 logger = logging.getLogger(__name__)
 
+# The same notes as the library's own decoding, sooner.
+install_decoder()
+
 # How long a batch size lowered after running out of GPU memory stays lowered.
 LOWERED_BATCH_SECONDS = 10 * 60
+
+# How often a waiting batch looks whether the jobs it waits for still come.
+ARRIVAL_POLL_SECONDS = 0.05
 
 
 ProgressCallback = Callable[[float], None]
@@ -460,6 +468,21 @@ def _transcribe_audio_batch(
         states = next_states
 
 
+class _Arrival:
+    """A job that will soon submit its audio. Ended once, by its submission
+    or when the job stops before it."""
+
+    def __init__(self, batcher: "_GpuBatcher"):
+        self.batcher = batcher
+        self.ended = False
+
+    def end(self) -> None:
+        with self.batcher.arrivals_lock:
+            if not self.ended:
+                self.ended = True
+                self.batcher.arrivals -= 1
+
+
 class _GpuBatcher:
     def __init__(self, device: str):
         self.device = device
@@ -473,6 +496,9 @@ class _GpuBatcher:
         worker = settings.worker
         self.job_memory_gib = worker.memory_per_job_gib if device.startswith("cuda:") else worker.cpu_memory_per_job_gib
         self.timeout = settings.worker.batch_timeout
+        # Jobs reading their audio now: only for them does a batch wait.
+        self.arrivals = 0
+        self.arrivals_lock = threading.Lock()
         logger.info("%s: batch size %d", device, self.batch_size)
         self.thread = threading.Thread(
             target=self._run,
@@ -481,11 +507,19 @@ class _GpuBatcher:
         )
         self.thread.start()
 
+    def expect(self) -> _Arrival:
+        """Say that a job is about to submit: a batch that starts meanwhile
+        waits for it, at most WORKER_BATCH_TIMEOUT."""
+        with self.arrivals_lock:
+            self.arrivals += 1
+        return _Arrival(self)
+
     def submit(
         self,
         audio: np.ndarray,
         progress_callback: ProgressCallback | None,
         cancellation_callback: CancellationCallback | None,
+        arrival: _Arrival | None = None,
     ) -> list:
         result = Future()
         self.requests.put(
@@ -496,6 +530,9 @@ class _GpuBatcher:
                 result=result,
             )
         )
+        if arrival is not None:
+            # After the put: the batch must find the request once it stops waiting.
+            arrival.end()
         return wait_for(result, self.thread)
 
     def _run(self) -> None:
@@ -504,13 +541,17 @@ class _GpuBatcher:
             self._restore_batch_size()
             end_time = time.monotonic() + self.timeout
             while len(batch) < self.batch_size:
+                # Read before the queue: a request put in between is then found.
+                awaited = self.arrivals > 0
                 remaining = end_time - time.monotonic()
-                if remaining <= 0:
-                    break
                 try:
-                    batch.append(self.requests.get(timeout=remaining))
+                    if awaited and remaining > 0:
+                        batch.append(self.requests.get(timeout=min(remaining, ARRIVAL_POLL_SECONDS)))
+                    else:
+                        batch.append(self.requests.get_nowait())
                 except queue.Empty:
-                    break
+                    if not awaited or remaining <= 0:
+                        break
             logger.info("%s: running a batch of %d", self.device, len(batch))
             try:
                 run_splitting_on_out_of_memory(
@@ -621,18 +662,6 @@ def transcribe_piano(
     if progress_callback:
         progress_callback(0.10)
 
-    sample_rate, audio = read_audio(
-        audio_path
-    )
-
-    if cancellation_callback and cancellation_callback():
-        raise TranscriptionCancelled()
-
-    audio = audio_for_model(model, sample_rate, audio)
-
-    if progress_callback:
-        progress_callback(0.15)
-
     def report_progress(
         segment_progress: float,
     ):
@@ -649,11 +678,30 @@ def transcribe_piano(
                 )
             )
 
-    events = batcher.submit(
-        audio=audio,
-        progress_callback=report_progress,
-        cancellation_callback=cancellation_callback,
-    )
+    arrival = batcher.expect()
+    try:
+        sample_rate, audio = read_audio(
+            audio_path
+        )
+
+        if cancellation_callback and cancellation_callback():
+            raise TranscriptionCancelled()
+
+        audio = audio_for_model(model, sample_rate, audio)
+
+        if progress_callback:
+            progress_callback(0.15)
+
+        with stage("model"):
+            events = batcher.submit(
+                audio=audio,
+                progress_callback=report_progress,
+                cancellation_callback=cancellation_callback,
+                arrival=arrival,
+            )
+    finally:
+        # Also when the job failed or was cancelled before it submitted.
+        arrival.end()
     if model_done_callback:
         model_done_callback()
 
@@ -661,7 +709,8 @@ def transcribe_piano(
         progress_callback(0.96)
 
     # Beat tracking on the job's GPU, in memory its job capacity reserves.
-    write_midi(events, output_path, audio, model.fs, device)
+    with stage("tempo"):
+        write_midi(events, output_path, audio, model.fs, device)
 
     if progress_callback:
         progress_callback(1.0)

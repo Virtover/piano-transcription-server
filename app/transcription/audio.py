@@ -6,7 +6,6 @@ import logging
 import os
 import signal
 import subprocess
-import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -18,6 +17,7 @@ from app.errors import SourceError, UserFacingError
 from app.transcription.cancellation import TranscriptionCancelled
 from app.transcription.device import cpu_thread_count
 from app.media import UPLOAD_INPUT_OPTIONS, probe_audio
+from app.stages import stage
 from app.url_safety import YT_DLP_SAFETY_OPTIONS, ensure_safe_source_url
 from app.video_info import (  # noqa: F401  (format_upload_date is re-exported)
     VIDEO_INFO_FILE_NAME,
@@ -184,6 +184,7 @@ def download_audio(
     )
 
 
+@stage("download")
 def download_from_site(
     site: str,
     source: list[str],
@@ -273,6 +274,7 @@ def remove_downloads(output_dir: Path) -> None:
         path.unlink(missing_ok=True)
 
 
+@stage("convert")
 def convert_to_wav(
     input_path: Path,
     output_dir: Path,
@@ -424,6 +426,7 @@ def run_process(
     )
 
 
+@stage("convert")
 def convert_to_flac(
     wav_path: Path,
     output_dir: Path,
@@ -466,7 +469,7 @@ def fetch_audio(
     With clip, only that part of it. With captions, a source_url's download
     also writes that caption track (app.lyrics).
 
-    Progress range: 0.03 - 0.05 before the download starts.
+    Progress: 0.05 before the download starts.
     """
     output_dir.mkdir(
         parents=True,
@@ -477,8 +480,6 @@ def fetch_audio(
         raise TranscriptionCancelled()
 
     if progress_callback:
-        progress_callback(0.03)
-        time.sleep(2)
         progress_callback(0.05)
 
     if upload_path is not None:

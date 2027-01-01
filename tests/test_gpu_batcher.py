@@ -89,9 +89,13 @@ def submit_all(batcher, count):
     progress = [[] for _ in range(count)]
     results = [None] * count
 
+    # Announced before any submits, as jobs that read their audio at once.
+    arrivals = [batcher.expect() for _ in range(count)]
+
     def run(index):
         try:
-            results[index] = batcher.submit(np.zeros((20 * 44100, 1), dtype=np.float32), progress[index].append, None)
+            results[index] = batcher.submit(np.zeros((20 * 44100, 1), dtype=np.float32), progress[index].append, None,
+                                            arrivals[index])
         except Exception as error:
             results[index] = error
 
@@ -132,6 +136,44 @@ def test_a_lowered_batch_size_comes_back_after_a_while(batcher, monkeypatch):
     monkeypatch.setattr(piano_transcription.time, "monotonic", lambda: later)
     gpu_batcher._restore_batch_size()
     assert gpu_batcher.batch_size == 4
+
+
+def test_a_job_alone_starts_without_waiting_for_others(batcher, monkeypatch):
+    gpu_batcher, _ = batcher(limit=4, batch_size=4)
+    gpu_batcher.timeout = 30.0
+    started = piano_transcription.time.monotonic()
+
+    results, _ = submit_all(gpu_batcher, 1)
+
+    assert results == [[]]
+    assert piano_transcription.time.monotonic() - started < 10
+    assert gpu_batcher.arrivals == 0
+
+
+def test_a_job_that_stops_before_it_submits_holds_nobody_up(batcher):
+    gpu_batcher, _ = batcher(limit=4, batch_size=4)
+    gpu_batcher.timeout = 30.0
+    failed = gpu_batcher.expect()
+    threading.Timer(0.3, failed.end).start()
+    started = piano_transcription.time.monotonic()
+
+    results, _ = submit_all(gpu_batcher, 1)
+    failed.end()
+
+    assert results == [[]]
+    assert piano_transcription.time.monotonic() - started < 10
+    assert gpu_batcher.arrivals == 0
+
+
+def test_a_batch_waits_for_a_late_job_at_most_the_timeout(batcher):
+    gpu_batcher, _ = batcher(limit=4, batch_size=4)
+    gpu_batcher.timeout = 0.3
+    late = gpu_batcher.expect()
+
+    results, _ = submit_all(gpu_batcher, 1)
+
+    assert results == [[]]
+    late.end()
 
 
 def test_batcher_fails_single_request_that_never_fits(batcher):
